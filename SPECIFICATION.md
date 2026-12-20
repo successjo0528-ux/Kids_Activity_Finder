@@ -1,8 +1,9 @@
 # Kids Activity Finder (키즈 액티비티 파인더) 기획안
 
 > **문서 버전:** v4.1.0 (대회 소스 전 분야 실시간 확장 · 마감 누수 원천 차단 · 실시간 KST 정합성)  
-> **최종 개정일:** 2026-12-20  
-> **프로젝트 위치:** `G:\My Program\Kids_Activity_Finder\`  
+> **최종 개정일:** 2026-12-20 (아카이브 이관일: 2026-12-20)  
+> **프로젝트 위치:** `G:\My Program\[Archive]\Kids_Activity_Finder\`  
+> **실행 파일:** `G:\My Program\[Archive]\Kids_Activity_Finder\run.bat`  
 > **웹 라이브 URL:** [https://successjo0528-ux.github.io/Kids_Activity_Finder/](https://successjo0528-ux.github.io/Kids_Activity_Finder/)  
 > **GitHub 저장소:** [https://github.com/successjo0528-ux/Kids_Activity_Finder](https://github.com/successjo0528-ux/Kids_Activity_Finder)
 

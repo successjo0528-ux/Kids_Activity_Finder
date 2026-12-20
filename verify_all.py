@@ -288,14 +288,23 @@ for bat_name in ("run.bat", "push_to_github.bat"):
         else:
             print(f"  [OK] {bat_name} 100% ASCII 확인")
 
-dashboard_programs_path = os.path.abspath(os.path.join(BASE_DIR, "..", "Tool_Dashboard", "programs.json"))
-if os.path.exists(dashboard_programs_path):
+dashboard_candidates = [
+    os.path.abspath(os.path.join(BASE_DIR, "..", "Tool_Dashboard", "programs.json")),
+    os.path.abspath(os.path.join(BASE_DIR, "..", "..", "Tool_Dashboard", "programs.json")),
+]
+dashboard_programs_path = next((p for p in dashboard_candidates if os.path.exists(p)), "")
+if dashboard_programs_path:
     with open(dashboard_programs_path, "r", encoding="utf-8") as f:
         dash_data = json.load(f)
         progs = dash_data if isinstance(dash_data, list) else dash_data.get("programs", [])
         kids_prog = next((p for p in progs if "Kids" in p.get("id", "") or "kids" in p.get("id", "") or "키즈" in p.get("name", "")), None)
         if kids_prog:
-            print(f"  [OK] Tool_Dashboard 등록 확인: {kids_prog.get('name')}")
+            target_path = kids_prog.get("target_path", "")
+            if target_path and not os.path.exists(target_path):
+                print(f"  [FAIL] Tool_Dashboard 실행 경로 미존재: {target_path}")
+                all_deploy_ok = False
+            else:
+                print(f"  [OK] Tool_Dashboard 등록 확인: {kids_prog.get('name')}")
         else:
             print("  [FAIL] Tool_Dashboard 미등록")
             all_deploy_ok = False

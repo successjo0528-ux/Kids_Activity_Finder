@@ -12,6 +12,7 @@
 * **💻 GitHub 공식 저장소:**  
   👉 **[https://github.com/successjo0528-ux/Kids_Activity_Finder](https://github.com/successjo0528-ux/Kids_Activity_Finder)**
 * **🖥️ PC 실행:** `Tool_Dashboard`에서 **[Kids Activity Finder] ➡️ [실행]** 또는 폴더 내 **`run.bat`** 실행
+* **📦 아카이브 보관 경로:** `G:\My Program\[Archive]\Kids_Activity_Finder\`
 
 ---
 
