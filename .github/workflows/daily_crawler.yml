@@ -1,7 +1,9 @@
 name: 🎈 Kids Activity Finder Daily Auto Crawler & Health Check
 
 on:
-  workflow_dispatch: # cron-job.org 외부 Webhook 및 GitHub 수동 실행
+  schedule:
+    - cron: '30 21 * * *' # 매일 06:30 KST 자동 백업 실행
+  workflow_dispatch:      # cron-job.org 외부 Webhook 및 GitHub 수동 실행
 
 # 중복 실행 방지 및 이전 진행 중인 작업 자동 취소
 concurrency:
@@ -29,14 +31,13 @@ jobs:
       - name: 📦 의존성 패키지 설치
         run: |
           python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install requests beautifulsoup4 lxml python-dateutil urllib3
+          pip install -r requirements.txt
 
       - name: 🕷️ 10대 출처 실시간 크롤러 & 중복 제거 에이전트 실행
         run: |
           python crawler_runner.py
 
-      - name: 🔍 8단계 출처·코드·URL 생존·중복 전수 검증 (Verify All)
+      - name: 🔍 9단계 출처·만료·코드·URL 생존·중복 전수 검증 (Verify All)
         run: |
           python verify_all.py
 
@@ -49,6 +50,6 @@ jobs:
             echo "No data changes detected. Skipping commit."
           else
             git commit -m "🤖 [자동 갱신] 최신 키즈 체험/전시/대회 데이터 업데이트 ($(TZ='Asia/Seoul' date +'%Y-%m-%d %H:%M KST'))"
-            git pull --rebase origin main || true
+            git pull --rebase -X theirs origin main
             git push origin main
           fi

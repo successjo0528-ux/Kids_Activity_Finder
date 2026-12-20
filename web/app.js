@@ -1,69 +1,207 @@
 /**
- * Kids Activity Finder - 메인 프론트엔드 인터랙션 로직
- * - 고유 data-category 및 data-region 기반 1:1 매칭 (중복 활성화 버그 100% 방지)
+ * Kids Activity Finder - 메인 프론트엔드 인터랙션 로직 (v4.0)
+ * - 실시간 KST 기준 D-Day 재계산 및 만료 항목 자동 숨김
+ * - XSS 방어(escapeHtml / safeUrl) 및 안전한 이벤트 처리
+ * - 운영유형/권역/세부지역/연령/비용/정렬 3종 및 다일간 캘린더 지원
  */
 
-// 전역 상태
 let allActivities = [];
 let filteredActivities = [];
-let currentMainRegion = "경기권역"; // 기본값: '경기권역' (성남+경기+서울+전국대회)
+let currentMainRegion = "경기권역";
 let currentCategory = "전체";
 let currentView = "cards"; // 'cards', 'calendar', 'bookmarks'
 let currentCalendarDate = new Date();
 let selectedCalendarDateStr = null;
 let currentModalActivity = null;
+let localPollTimer = null;
 
-// 로컬 스토리지 북마크 키
 const BOOKMARKS_KEY = "kids_finder_bookmarks_v1";
+const CLOSED_TITLE_RE = /(\[\s*마감\s*\]|\(\s*마감\s*\)|(?:접수|모집|신청|선착순|예약)\s*(?:마감|종료|완료)|마감되었습니다|행사\s*종료|모집\s*완료|성료|대상\s*수상|수상자\s*발표|당선작\s*발표)/;
+
+// 보안 유틸: HTML 이스케이프 및 URL 프로토콜 검증
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeUrl(url) {
+  const s = String(url ?? "").trim();
+  return /^https?:\/\//i.test(s) ? s : "#";
+}
+
+// KST 날짜 유틸 (UTC 오차 방지)
+function getKstTodayStr() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+  } catch {
+    const kst = new Date(Date.now() + 9 * 3600 * 1000);
+    return kst.toISOString().slice(0, 10);
+  }
+}
+
+function diffDaysYmd(targetYmd, baseYmd) {
+  const t = Date.parse(`${targetYmd}T00:00:00Z`);
+  const b = Date.parse(`${baseYmd}T00:00:00Z`);
+  if (Number.isNaN(t) || Number.isNaN(b)) return null;
+  return Math.round((t - b) / 86400000);
+}
+
+// 브라우저 KST 오늘 날짜 기준으로 실시간 상태·D-Day·만료 여부 재계산
+function computeLiveStatus(item, todayStr) {
+  const title = item.title || "";
+  if (CLOSED_TITLE_RE.test(title)) {
+    return { status: "마감", d_day: "마감", expired: true, sortOrder: 99999 };
+  }
+
+  if (item.is_ongoing) {
+    return { status: "상시운영", d_day: "상시", expired: false, sortOrder: 9000 };
+  }
+
+  const apStart = (item.apply_start || "").slice(0, 10);
+  const apEnd = (item.apply_end || "").slice(0, 10);
+  const evStart = (item.event_start || "").slice(0, 10);
+  const evEnd = (item.event_end || "").slice(0, 10) || evStart;
+
+  if (apStart && /^\d{4}-\d{2}-\d{2}$/.test(apStart) && todayStr < apStart) {
+    const diff = diffDaysYmd(apStart, todayStr);
+    return { status: "접수예정", d_day: `D-${diff}`, expired: false, sortOrder: 2000 + diff };
+  }
+
+  if (apEnd && /^\d{4}-\d{2}-\d{2}$/.test(apEnd)) {
+    const diff = diffDaysYmd(apEnd, todayStr);
+    if (diff < 0) {
+      return { status: "마감", d_day: "마감", expired: true, sortOrder: 99999 };
+    }
+    if (diff === 0) {
+      return { status: "마감임박", d_day: "오늘마감", expired: false, sortOrder: 0 };
+    }
+    if (diff <= 3) {
+      return { status: "마감임박", d_day: `D-${diff}`, expired: false, sortOrder: diff };
+    }
+    return { status: "접수중", d_day: `D-${diff}`, expired: false, sortOrder: diff };
+  }
+
+  if ((evStart && /^\d{4}-\d{2}-\d{2}$/.test(evStart)) || (evEnd && /^\d{4}-\d{2}-\d{2}$/.test(evEnd))) {
+    const s = evStart || evEnd;
+    const e = evEnd || evStart;
+    if (e < todayStr) {
+      return { status: "종료", d_day: "종료", expired: true, sortOrder: 99999 };
+    }
+    if (s <= todayStr && todayStr <= e) {
+      return { status: "진행중", d_day: "진행중", expired: false, sortOrder: 1000 };
+    }
+    const diff = diffDaysYmd(s, todayStr);
+    return { status: "진행예정", d_day: `D-${diff}`, expired: false, sortOrder: 3000 + diff };
+  }
+
+  if (item.status === "마감" || item.status === "종료" || item.d_day === "마감" || item.d_day === "종료") {
+    return { status: "마감", d_day: "마감", expired: true, sortOrder: 99999 };
+  }
+
+  return { status: "일정확인", d_day: "상세확인", expired: false, sortOrder: 5000 };
+}
+
+function updateStatusBadge(updatedAtStr, todayStr) {
+  const badge = document.getElementById("update-status-badge");
+  const dot = document.getElementById("update-status-dot");
+  const textElem = document.getElementById("last-updated-text");
+  if (!textElem) return;
+
+  const cleanTime = (updatedAtStr || "").replace("T", " ").slice(0, 16);
+  const updatedDay = cleanTime.slice(0, 10);
+  const staleDays = /^\d{4}-\d{2}-\d{2}$/.test(updatedDay) ? diffDaysYmd(todayStr, updatedDay) : 0;
+
+  if (staleDays !== null && staleDays > 2) {
+    textElem.textContent = `${cleanTime} 갱신 (${staleDays}일 전)`;
+    if (badge) {
+      badge.className = "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-[10px] sm:text-[11px] font-medium shadow-xs";
+    }
+    if (dot) {
+      dot.className = "w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0";
+    }
+  } else {
+    textElem.textContent = cleanTime ? `${cleanTime} 갱신` : "최신 상태";
+    if (badge) {
+      badge.className = "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] sm:text-[11px] font-medium shadow-xs";
+    }
+    if (dot) {
+      dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0";
+    }
+  }
+}
 
 // 1. 초기 로드
 document.addEventListener("DOMContentLoaded", () => {
   initBookmarks();
   loadData();
   setupSearchEvents();
+  checkLocalCrawlerStatus();
 });
+
+// 로컬 런처(127.0.0.1 / localhost)에서 백그라운드 수집 중이면 완료 시 자동 새로고침
+async function checkLocalCrawlerStatus() {
+  if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
+    return;
+  }
+  try {
+    const res = await fetch("/api/status", { cache: "no-store" });
+    if (!res.ok) return;
+    const st = await res.json();
+    if (st && st.crawling) {
+      const textElem = document.getElementById("last-updated-text");
+      if (textElem) textElem.textContent = "최신 데이터 수집 중...";
+      clearTimeout(localPollTimer);
+      localPollTimer = setTimeout(checkLocalCrawlerStatus, 2500);
+    } else if (st && st.completed) {
+      loadData();
+    }
+  } catch {
+    // 정적 파일/GitHub Pages 환경 등에서는 무시
+  }
+}
 
 // 2. 데이터 불러오기
 async function loadData() {
   const updateBadgeElem = document.getElementById("last-updated-text");
-  const updateBadgeMobile = document.getElementById("last-updated-text-mobile");
   const refreshIcon = document.getElementById("refresh-icon");
   if (refreshIcon) refreshIcon.classList.add("fa-spin");
 
   function processActivitiesData(data) {
     if (!data) return false;
-    if (Array.isArray(data)) {
-      allActivities = data;
-    } else if (data && data.items) {
-      allActivities = data.items;
-      if (data.metadata && data.metadata.updated_at) {
-        const timeStr = data.metadata.updated_at.slice(0, 16);
-        if (updateBadgeElem) updateBadgeElem.textContent = `${timeStr} 갱신`;
-        if (updateBadgeMobile) updateBadgeMobile.textContent = `${timeStr.slice(5)} 갱신`;
-      }
+    const todayStr = getKstTodayStr();
+    const rawItems = Array.isArray(data) ? data : (data.items || []);
+
+    allActivities = rawItems.map(item => {
+      const live = computeLiveStatus(item, todayStr);
+      return { ...item, _live: live };
+    });
+
+    let updatedStr = "";
+    if (!Array.isArray(data) && data.metadata && data.metadata.updated_at) {
+      updatedStr = data.metadata.updated_at;
+    } else if (allActivities.length > 0) {
+      const dates = allActivities.map(a => a.created_at || "").filter(Boolean).sort().reverse();
+      if (dates.length > 0) updatedStr = dates[0];
     }
-    // 메타데이터가 없는 레거시 구조 대응
-    if ((!data.metadata || !data.metadata.updated_at) && allActivities.length > 0) {
-      const dates = allActivities.map(a => a.created_at || '').filter(Boolean).sort().reverse();
-      if (dates.length > 0) {
-        const fallbackDate = dates[0].replace('T', ' ').slice(0, 16);
-        if (updateBadgeElem) updateBadgeElem.textContent = `${fallbackDate} 갱신`;
-        if (updateBadgeMobile) updateBadgeMobile.textContent = `${fallbackDate.slice(5)} 갱신`;
-      }
+    if (updatedStr) {
+      updateStatusBadge(updatedStr, todayStr);
     }
+
     applyFilters();
     return true;
   }
 
-  // 1단계: data.js를 통한 즉시 로드 (로컬 더블클릭 및 네트워크 0초 렌더링)
   let loadedFromWindow = false;
   if (window.__ACTIVITIES_DATA__) {
     loadedFromWindow = processActivitiesData(window.__ACTIVITIES_DATA__);
   }
 
-  // 2단계: 최신 activities.json 비동기 fetch 시도 (서버/웹 환경 최신화)
   try {
-    const res = await fetch("activities.json?t=" + new Date().getTime(), {
+    const res = await fetch("activities.json?t=" + Date.now(), {
       cache: "no-store",
       headers: { "Pragma": "no-cache", "Cache-Control": "no-cache" }
     });
@@ -77,7 +215,6 @@ async function loadData() {
     if (!loadedFromWindow) {
       console.error("데이터 로드 실패:", err);
       if (updateBadgeElem) updateBadgeElem.textContent = "데이터 로드 실패";
-      if (updateBadgeMobile) updateBadgeMobile.textContent = "로드 실패";
       document.getElementById("cards-grid").innerHTML = `
         <div class="col-span-full text-center py-12 text-slate-500">
           <p class="text-base font-semibold mb-2">데이터를 불러오는 중입니다...</p>
@@ -112,6 +249,7 @@ function initBookmarks() {
 function updateBookmarkBadge() {
   const bookmarks = getBookmarks();
   const badge = document.getElementById("bookmark-badge");
+  if (!badge) return;
   if (bookmarks.length > 0) {
     badge.textContent = bookmarks.length;
     badge.classList.remove("hidden");
@@ -122,7 +260,7 @@ function updateBookmarkBadge() {
 
 function toggleBookmark(id, event) {
   if (event) event.stopPropagation();
-  let bookmarks = getBookmarks();
+  const bookmarks = getBookmarks();
   const idx = bookmarks.indexOf(id);
   if (idx > -1) {
     bookmarks.splice(idx, 1);
@@ -131,7 +269,7 @@ function toggleBookmark(id, event) {
   }
   localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks));
   updateBookmarkBadge();
-  
+
   if (currentView === "bookmarks") {
     applyFilters();
   } else {
@@ -168,27 +306,17 @@ function clearSearch() {
 function setMainRegion(region) {
   currentMainRegion = region;
   document.querySelectorAll("#region-chips .region-chip").forEach(chip => {
-    if (chip.dataset.region === region) {
-      chip.classList.add("active");
-    } else {
-      chip.classList.remove("active");
-    }
+    chip.classList.toggle("active", chip.dataset.region === region);
   });
-
-  // 드롭다운 세부 지역도 초기화
   document.getElementById("filter-region").value = "전체";
   applyFilters();
 }
 
-// 6. 카테고리 칩 선택 (고유 data-category 1:1 매칭으로 중복 선택 100% 방지)
+// 6. 카테고리 칩 선택
 function setCategory(category) {
   currentCategory = category;
   document.querySelectorAll("#category-chips .chip").forEach(chip => {
-    if (chip.dataset.category === category) {
-      chip.classList.add("active");
-    } else {
-      chip.classList.remove("active");
-    }
+    chip.classList.toggle("active", chip.dataset.category === category);
   });
   applyFilters();
 }
@@ -215,7 +343,7 @@ function switchView(viewName) {
     tabCalendar.className = "px-3 py-1.5 rounded-lg transition-all active-tab shadow-sm bg-white text-indigo-600 font-bold";
     viewCards.classList.add("hidden");
     viewCalendar.classList.remove("hidden");
-    renderCalendar();
+    applyFilters();
   } else if (viewName === "bookmarks") {
     tabBookmarks.className = "px-3 py-1.5 rounded-lg transition-all active-tab shadow-sm bg-white text-rose-600 font-bold flex items-center gap-1";
     viewCards.classList.remove("hidden");
@@ -224,9 +352,23 @@ function switchView(viewName) {
   }
 }
 
+// 연령 필터 호환 매칭
+function matchesAgeFilter(targetAgeRaw, ageFilter) {
+  if (ageFilter === "전체") return true;
+  const t = targetAgeRaw || "전연령";
+  if (t.includes("전연령") || t.includes("온가족") || t.includes("누구나")) return true;
+  if (ageFilter === "전연령") return t.includes("가족") || t.includes("전연령") || t.includes("누구나");
+  if (ageFilter === "유아") return /유아|영유아|유치|미취학|[3-7]세/.test(t);
+  if (ageFilter === "초등") return /초등|어린이|아동|주니어/.test(t);
+  if (ageFilter === "초등 저학년") return /초등\s*저|초등학생|초등\s*1~|초등\s*2~|어린이|아동|유소년/.test(t);
+  if (ageFilter === "초등 고학년") return /초등\s*고|초등학생|초등\s*1~|초등\s*[3-6]|어린이|청소년|유소년/.test(t);
+  return t.includes(ageFilter);
+}
+
 // 8. 필터 적용 로직
 function applyFilters() {
   const query = document.getElementById("search-input").value.trim().toLowerCase();
+  const statusFilter = document.getElementById("filter-status")?.value || "전체";
   const subRegion = document.getElementById("filter-region").value;
   const age = document.getElementById("filter-age").value;
   const cost = document.getElementById("filter-cost").value;
@@ -234,64 +376,76 @@ function applyFilters() {
   const bookmarks = getBookmarks();
 
   filteredActivities = allActivities.filter(item => {
-    // 0. 마감 및 종료된 행사는 기본 제외
-    if (item.status === "마감" || item.d_day === "마감" || item.status === "종료") {
-      return false;
-    }
+    const live = item._live || { status: item.status, d_day: item.d_day, expired: false, sortOrder: 9000 };
+
+    // 0. KST 기준 만료/마감/종료 항목 100% 숨김
+    if (live.expired) return false;
 
     // 찜목록 뷰
     if (currentView === "bookmarks" && !bookmarks.includes(item.id)) {
       return false;
     }
 
-    // 1. 메인 권역 필터 (경기권역 기본값 vs 인천 vs 포항 vs 전체)
-    const itemRegion = (item.region || "") + " " + (item.place_name || "") + " " + (item.source_name || "");
-    if (currentMainRegion === "경기권역") {
-      const isGyeonggiOrCapital = 
-        itemRegion.includes("성남") || 
-        itemRegion.includes("경기") || 
-        itemRegion.includes("분당") || 
-        itemRegion.includes("판교") || 
-        itemRegion.includes("수정") || 
-        itemRegion.includes("중원") || 
-        itemRegion.includes("용인") || 
-        itemRegion.includes("수원") || 
-        itemRegion.includes("과천") || 
-        itemRegion.includes("고양") || 
-        itemRegion.includes("서울") || 
-        itemRegion.includes("전국") || 
-        item.source_key === "contests" || 
-        item.source_key === "conventions" || 
-        item.source_key === "museum" || 
-        item.source_key === "gwacheon_sci" || 
-        item.source_key === "seongnam_lib" || 
-        item.source_key === "seongnam_city" || 
-        item.source_key === "kids_platforms";
+    // 0-1. 운영 유형 필터
+    if (statusFilter === "limited" && item.is_ongoing) return false;
+    if (statusFilter === "upcoming" && live.status !== "접수예정" && live.status !== "진행예정") return false;
+    if (statusFilter === "ongoing" && !item.is_ongoing) return false;
 
-      if (!isGyeonggiOrCapital) {
-        if (!itemRegion.includes("전국")) return false;
-      }
-      // 인천/포항 전용 도서관/지자체는 인천/포항 탭에서 우선 제공
-      if ((itemRegion.includes("인천") || itemRegion.includes("포항")) && item.source_key === "seongnam_lib") {
-        return false;
-      }
-    } else if (currentMainRegion === "인천") {
-      if (!itemRegion.includes("인천") && !itemRegion.includes("송도") && !itemRegion.includes("계양") && !itemRegion.includes("미추홀") && !itemRegion.includes("청라")) {
-        return false;
-      }
-    } else if (currentMainRegion === "포항") {
-      if (!itemRegion.includes("포항") && !itemRegion.includes("경북") && !itemRegion.includes("흥해")) {
-        return false;
+    // 1. 메인 권역 필터 (세부 지역을 직접 고른 경우 권역 충돌 없이 해당 지역을 바로 탐색)
+    const itemRegion = `${item.region || ""} ${item.place_name || ""} ${item.source_name || ""}`;
+    if (subRegion === "전체") {
+      if (currentMainRegion === "경기권역") {
+        const isGyeonggiOrCapital =
+          itemRegion.includes("성남") ||
+          itemRegion.includes("경기") ||
+          itemRegion.includes("분당") ||
+          itemRegion.includes("판교") ||
+          itemRegion.includes("수정") ||
+          itemRegion.includes("중원") ||
+          itemRegion.includes("용인") ||
+          itemRegion.includes("수원") ||
+          itemRegion.includes("과천") ||
+          itemRegion.includes("고양") ||
+          itemRegion.includes("서울") ||
+          itemRegion.includes("전국") ||
+          item.source_key === "contests" ||
+          item.source_key === "conventions" ||
+          item.source_key === "museum" ||
+          item.source_key === "gwacheon_sci" ||
+          item.source_key === "seongnam_lib" ||
+          item.source_key === "seongnam_city" ||
+          item.source_key === "kids_platforms" ||
+          item.source_key === "seoul_yeyak";
+
+        if (!isGyeonggiOrCapital) return false;
+
+        // 인천/포항·타지역 전용 도서관·지자체·과학행사 항목은 해당 권역 탭에서 분리 노출
+        const isIncheonOrPohang = itemRegion.includes("인천") || itemRegion.includes("포항") || itemRegion.includes("경북");
+        if (isIncheonOrPohang && (item.source_key === "seongnam_lib" || item.source_key === "seongnam_city" || item.source_key === "gwacheon_sci")) {
+          return false;
+        }
+        const isOtherLocalSci = item.source_key === "gwacheon_sci" && (itemRegion.includes("대구") || itemRegion.includes("부산") || itemRegion.includes("광주"));
+        if (isOtherLocalSci) {
+          return false;
+        }
+      } else if (currentMainRegion === "인천") {
+        if (!itemRegion.includes("인천") && !itemRegion.includes("송도") && !itemRegion.includes("계양") && !itemRegion.includes("미추홀") && !itemRegion.includes("청라")) {
+          return false;
+        }
+      } else if (currentMainRegion === "포항") {
+        if (!itemRegion.includes("포항") && !itemRegion.includes("경북") && !itemRegion.includes("흥해")) {
+          return false;
+        }
       }
     }
 
     // 2. 세부 지역 드롭다운 필터
     if (subRegion !== "전체") {
-      const regionSearchStr = `${item.region || ''} ${item.place_name || ''} ${item.address || ''} ${item.title || ''}`;
+      const regionSearchStr = `${item.region || ""} ${item.place_name || ""} ${item.address || ""} ${item.title || ""}`;
       if (!regionSearchStr.includes(subRegion)) return false;
     }
 
-    // 3. 지능형 카테고리 필터 (다중 호환 매핑)
+    // 3. 카테고리 필터
     if (currentCategory !== "전체") {
       if (currentCategory === "전시행사") {
         const isExpo = item.category === "전시행사" || item.category === "전시체험" || item.source_key === "conventions" || (item.tags || []).some(t => t.includes("전시") || t.includes("박람회") || t.includes("페어"));
@@ -300,7 +454,7 @@ function applyFilters() {
         const isSciMuseum = item.category === "과학박물관" || item.category === "과학체험" || item.category === "과학관체험" || item.category === "박물관체험" || item.category === "미술관체험" || item.source_key === "gwacheon_sci" || item.source_key === "museum" || item.source_key === "regional_museums_sports";
         if (!isSciMuseum) return false;
       } else if (currentCategory === "AI코딩대회") {
-        const isAiCoding = item.category === "AI코딩대회" || 
+        const isAiCoding = item.category === "AI코딩대회" ||
           (item.tags || []).some(t => t.includes("AI") || t.includes("로봇") || t.includes("코딩") || t.includes("과학")) ||
           (item.title || "").includes("AI") || (item.title || "").includes("인공지능") || (item.title || "").includes("로봇") || (item.title || "").includes("코딩");
         if (!isAiCoding) return false;
@@ -337,32 +491,39 @@ function applyFilters() {
     }
 
     // 5. 대상 연령 필터
-    if (age !== "전체") {
-      if (!item.target_age.includes(age) && item.target_age !== "전연령") return false;
-    }
+    if (!matchesAgeFilter(item.target_age, age)) return false;
 
     // 6. 비용 필터
     if (cost !== "전체") {
       if (cost === "무료" && item.cost_type !== "무료") return false;
-      if (cost === "참관무료" && item.cost_type !== "참관무료") return false;
       if (cost === "유료" && item.cost_type !== "유료") return false;
     }
 
     return true;
   });
 
-  // 정렬
+  // 정렬 (3종 모두 정확 동작)
   if (sort === "dday") {
     filteredActivities.sort((a, b) => {
-      if (a.d_day.startsWith("D-") && b.d_day.startsWith("D-")) {
-        const da = parseInt(a.d_day.replace("D-", "")) || 999;
-        const db = parseInt(b.d_day.replace("D-", "")) || 999;
-        return da - db;
-      }
-      return a.title.localeCompare(b.title);
+      const oa = a._live ? a._live.sortOrder : 9000;
+      const ob = b._live ? b._live.sortOrder : 9000;
+      if (oa !== ob) return oa - ob;
+      return (a.title || "").localeCompare(b.title || "");
     });
   } else if (sort === "event") {
-    filteredActivities.sort((a, b) => (a.event_start || "").localeCompare(b.event_start || ""));
+    filteredActivities.sort((a, b) => {
+      const da = a.event_start || a.apply_end || "9999-99-99";
+      const db = b.event_start || b.apply_end || "9999-99-99";
+      if (da !== db) return da.localeCompare(db);
+      return (a.title || "").localeCompare(b.title || "");
+    });
+  } else if (sort === "latest") {
+    filteredActivities.sort((a, b) => {
+      const ca = b.created_at || "";
+      const cb = a.created_at || "";
+      if (ca !== cb) return ca.localeCompare(cb);
+      return (b.apply_start || "").localeCompare(a.apply_start || "");
+    });
   }
 
   const countElem = document.getElementById("total-count");
@@ -380,6 +541,8 @@ function applyFilters() {
 function resetFilters() {
   document.getElementById("search-input").value = "";
   document.getElementById("clear-search").classList.add("hidden");
+  const statusSelect = document.getElementById("filter-status");
+  if (statusSelect) statusSelect.value = "전체";
   document.getElementById("filter-region").value = "전체";
   document.getElementById("filter-age").value = "전체";
   document.getElementById("filter-cost").value = "전체";
@@ -389,7 +552,7 @@ function resetFilters() {
   switchView("cards");
 }
 
-// 9. 카드 뷰 렌더링
+// 9. 카드 뷰 렌더링 (XSS-safe)
 function renderCards() {
   const container = document.getElementById("cards-grid");
   const emptyState = document.getElementById("empty-state");
@@ -404,81 +567,101 @@ function renderCards() {
   emptyState.classList.add("hidden");
 
   container.innerHTML = filteredActivities.map(item => {
+    const live = item._live || { status: item.status, d_day: item.d_day };
     const isBookmarked = bookmarks.includes(item.id);
-    
+    const safeId = escapeHtml(item.id);
+
     let ddayBadgeClass = "badge-dday-normal";
-    let ddayLabel = item.d_day || "";
-    if (item.status === "접수예정") {
+    let ddayLabel = live.d_day || live.status || "";
+    if (live.status === "상시운영") {
+      ddayBadgeClass = "badge-ongoing";
+      ddayLabel = "🏛️ 상시운영";
+    } else if (live.status === "진행중") {
+      ddayBadgeClass = "badge-progress";
+      ddayLabel = "✨ 진행중";
+    } else if (live.status === "일정확인") {
+      ddayBadgeClass = "badge-check";
+      ddayLabel = "📋 상세확인";
+    } else if (live.status === "접수예정") {
       ddayBadgeClass = "bg-sky-50 text-sky-700 border border-sky-300 font-semibold";
-      ddayLabel = `접수예정 (${item.d_day})`;
-    } else if (item.d_day === "오늘마감" || item.d_day === "D-1" || item.d_day === "D-2" || item.d_day === "D-3") {
+      ddayLabel = `접수예정 (${live.d_day})`;
+    } else if (live.status === "진행예정") {
+      ddayBadgeClass = "bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold";
+      ddayLabel = `개막 ${live.d_day}`;
+    } else if (live.d_day === "오늘마감" || live.d_day === "D-1" || live.d_day === "D-2" || live.d_day === "D-3") {
       ddayBadgeClass = "badge-dday-urgent";
-    } else if (item.d_day === "마감" || item.d_day === "종료") {
-      ddayBadgeClass = "badge-dday-ended";
     }
 
     const isFree = item.cost_type === "무료" || item.cost_type === "참관무료";
-    const costBadge = isFree 
-      ? `<span class="badge-free px-2 py-0.5 rounded text-[10px] font-bold">${item.cost_type}</span>`
+    const costBadge = isFree
+      ? `<span class="badge-free px-2 py-0.5 rounded text-[10px] font-bold">${escapeHtml(item.cost_type)}</span>`
       : `<span class="bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded text-[10px] font-bold">유료</span>`;
 
-    // 카테고리별 예쁜 색상 배지
     let catBadgeColor = "bg-slate-100 text-slate-700";
-    let catLabel = item.source_name;
+    let catLabel = item.source_name || "";
     if (item.category === "음악공연") {
       catBadgeColor = "bg-sky-50 text-sky-700 border border-sky-200 font-bold";
-      catLabel = "🎵 " + item.source_name;
+      catLabel = "🎵 " + catLabel;
     } else if (item.category === "AI코딩대회") {
       catBadgeColor = "bg-purple-50 text-purple-700 border border-purple-200 font-bold";
-      catLabel = "🤖 AI/코딩대회";
+      catLabel = "🤖 " + catLabel;
     } else if (item.category === "미술글짓기") {
       catBadgeColor = "bg-amber-50 text-amber-700 border border-amber-200 font-bold";
-      catLabel = "🎨 " + item.source_name;
+      catLabel = "🎨 " + catLabel;
     } else if (item.category === "스포츠대회") {
       catBadgeColor = "bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold";
-      catLabel = "🥋 " + item.source_name;
+      catLabel = "🥋 " + catLabel;
+    }
+
+    let dateSummary = "상시 운영 · 공식 포털 확인";
+    if (!item.is_ongoing) {
+      if (item.event_start && item.event_end && item.event_end !== item.event_start) {
+        dateSummary = `일시: ${item.event_start} ~ ${item.event_end}`;
+      } else if (item.event_start) {
+        dateSummary = `일시: ${item.event_start}`;
+      } else if (item.apply_end) {
+        dateSummary = `접수마감: ${item.apply_end}`;
+      } else {
+        dateSummary = "일정: 상세 공지 확인";
+      }
     }
 
     return `
-      <div class="activity-card" onclick="openDetailModal('${item.id}')">
+      <div class="activity-card" onclick="openDetailModal('${safeId}')">
         <div>
-          <!-- 상단 태그 & 북마크 -->
           <div class="flex items-center justify-between gap-2 mb-2">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="${catBadgeColor} px-2 py-0.5 rounded text-[10px] truncate max-w-[180px]">${catLabel}</span>
+              <span class="${catBadgeColor} px-2 py-0.5 rounded text-[10px] truncate max-w-[180px]">${escapeHtml(catLabel)}</span>
               ${costBadge}
             </div>
-            <button onclick="toggleBookmark('${item.id}', event)" class="text-slate-300 hover:text-rose-500 transition p-1 text-sm">
-              <i class="${isBookmarked ? 'fa-solid text-rose-500' : 'fa-regular'} fa-heart"></i>
+            <button onclick="toggleBookmark('${safeId}', event)" class="text-slate-300 hover:text-rose-500 transition p-1 text-sm" aria-label="찜하기">
+              <i class="${isBookmarked ? "fa-solid text-rose-500" : "fa-regular"} fa-heart"></i>
             </button>
           </div>
 
-          <!-- 행사 제목 -->
           <h3 class="font-bold text-sm text-slate-900 leading-snug line-clamp-2 mb-2 hover:text-indigo-600 transition">
-            ${item.title}
+            ${escapeHtml(item.title)}
           </h3>
 
-          <!-- 장소 & 대상 -->
           <div class="space-y-1 text-xs text-slate-500 mb-3">
             <div class="flex items-center gap-1.5 truncate">
               <i class="fa-solid fa-location-dot text-slate-400 text-[11px] w-3"></i>
-              <span class="truncate">${item.place_name || item.region}</span>
+              <span class="truncate">${escapeHtml(item.place_name || item.region)}</span>
             </div>
             <div class="flex items-center gap-1.5 truncate">
               <i class="fa-solid fa-child text-slate-400 text-[11px] w-3"></i>
-              <span class="truncate">${item.target_age}</span>
+              <span class="truncate">${escapeHtml(item.target_age || "전연령")}</span>
             </div>
             <div class="flex items-center gap-1.5 truncate">
               <i class="fa-solid fa-calendar text-slate-400 text-[11px] w-3"></i>
-              <span class="truncate">${item.event_start ? '일시: ' + item.event_start : '접수: ' + (item.apply_end || '상시')}</span>
+              <span class="truncate">${escapeHtml(dateSummary)}</span>
             </div>
           </div>
         </div>
 
-        <!-- 카드 하단 D-Day 및 신청 상태 -->
         <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
           <span class="${ddayBadgeClass} px-2.5 py-0.5 rounded-full text-[11px] font-bold">
-            ${ddayLabel || item.status}
+            ${escapeHtml(ddayLabel)}
           </span>
           <span class="text-[11px] text-indigo-600 font-semibold flex items-center gap-1">
             상세보기 <i class="fa-solid fa-chevron-right text-[9px]"></i>
@@ -487,6 +670,16 @@ function renderCards() {
       </div>
     `;
   }).join("");
+}
+
+function itemMatchesDate(item, dayStr) {
+  if (item.is_ongoing) return false;
+  const applyEnd = (item.apply_end || "").slice(0, 10);
+  const evStart = (item.event_start || "").slice(0, 10);
+  const evEnd = (item.event_end || "").slice(0, 10) || evStart;
+  if (applyEnd && applyEnd === dayStr) return true;
+  if (evStart && evEnd && evStart <= dayStr && dayStr <= evEnd) return true;
+  return false;
 }
 
 // 10. 캘린더 뷰 렌더링
@@ -498,7 +691,10 @@ function renderCalendar() {
 
   const firstDay = new Date(year, month, 1).getDay();
   const lastDate = new Date(year, month + 1, 0).getDate();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getKstTodayStr();
+  if (!selectedCalendarDateStr) {
+    selectedCalendarDateStr = todayStr;
+  }
 
   const grid = document.getElementById("calendar-days-grid");
   grid.innerHTML = "";
@@ -508,19 +704,15 @@ function renderCalendar() {
   }
 
   for (let day = 1; day <= lastDate; day++) {
-    const dayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const dayStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     const isToday = dayStr === todayStr;
     const isSelected = dayStr === selectedCalendarDateStr;
 
-    const dayItems = filteredActivities.filter(item => {
-      const applyEnd = (item.apply_end || "").slice(0, 10);
-      const eventStart = (item.event_start || "").slice(0, 10);
-      return applyEnd === dayStr || eventStart === dayStr;
-    });
+    const dayItems = filteredActivities.filter(item => itemMatchesDate(item, dayStr));
 
     let dotsHtml = "";
     if (dayItems.length > 0) {
-      dotsHtml = `<div class="mt-1 flex flex-wrap gap-0.5">` + 
+      dotsHtml = `<div class="mt-1 flex flex-wrap gap-0.5">` +
         dayItems.slice(0, 4).map(item => {
           let dotColor = "bg-indigo-500";
           if (item.category === "음악공연") dotColor = "bg-sky-500";
@@ -530,23 +722,19 @@ function renderCalendar() {
           if (item.category === "도서관체험") dotColor = "bg-blue-500";
           return `<span class="cal-event-dot ${dotColor}"></span>`;
         }).join("") +
-        (dayItems.length > 4 ? `<span class="text-[9px] text-slate-400 font-bold">+${dayItems.length-4}</span>` : '') +
+        (dayItems.length > 4 ? `<span class="text-[9px] text-slate-400 font-bold">+${dayItems.length - 4}</span>` : "") +
       `</div>`;
     }
 
     grid.innerHTML += `
-      <div class="cal-day ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''}" onclick="selectCalendarDate('${dayStr}')">
-        <span class="text-xs font-semibold ${isToday ? 'text-indigo-600' : 'text-slate-700'}">${day}</span>
+      <div class="cal-day ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}" onclick="selectCalendarDate('${dayStr}')">
+        <span class="text-xs font-semibold ${isToday ? "text-indigo-600" : "text-slate-700"}">${day}</span>
         ${dotsHtml}
       </div>
     `;
   }
 
-  if (selectedCalendarDateStr) {
-    showCalendarDateDetails(selectedCalendarDateStr);
-  } else {
-    selectCalendarDate(todayStr);
-  }
+  showCalendarDateDetails(selectedCalendarDateStr);
 }
 
 function prevMonth() {
@@ -561,26 +749,20 @@ function nextMonth() {
 
 function currentMonth() {
   currentCalendarDate = new Date();
-  selectCalendarDate(new Date().toISOString().slice(0, 10));
+  selectCalendarDate(getKstTodayStr());
 }
 
 function selectCalendarDate(dateStr) {
   selectedCalendarDateStr = dateStr;
   renderCalendar();
-  showCalendarDateDetails(dateStr);
 }
 
 function showCalendarDateDetails(dateStr) {
   const titleElem = document.getElementById("selected-date-title");
   const listElem = document.getElementById("selected-date-list");
+  const dayItems = filteredActivities.filter(item => itemMatchesDate(item, dateStr));
 
-  const dayItems = filteredActivities.filter(item => {
-    const applyEnd = (item.apply_end || "").slice(0, 10);
-    const eventStart = (item.event_start || "").slice(0, 10);
-    return applyEnd === dateStr || eventStart === dateStr;
-  });
-
-  titleElem.innerHTML = `<i class="fa-solid fa-calendar-day text-indigo-500"></i> ${dateStr} 일정 (${dayItems.length}건)`;
+  titleElem.innerHTML = `<i class="fa-solid fa-calendar-day text-indigo-500"></i> ${escapeHtml(dateStr)} 일정 (${dayItems.length}건)`;
 
   if (dayItems.length === 0) {
     listElem.innerHTML = `
@@ -591,19 +773,33 @@ function showCalendarDateDetails(dateStr) {
     return;
   }
 
-  listElem.innerHTML = dayItems.map(item => `
-    <div class="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 hover:border-indigo-400 cursor-pointer transition shadow-sm" onclick="openDetailModal('${item.id}')">
-      <div class="truncate">
-        <span class="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">${item.source_name}</span>
-        <h4 class="font-bold text-xs text-slate-800 truncate mt-1">${item.title}</h4>
-        <p class="text-[11px] text-slate-500">${item.place_name} · ${item.target_age}</p>
+  listElem.innerHTML = dayItems.map(item => {
+    const live = item._live || { status: item.status, d_day: item.d_day };
+    const safeId = escapeHtml(item.id);
+    return `
+      <div class="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 hover:border-indigo-400 cursor-pointer transition shadow-sm" onclick="openDetailModal('${safeId}')">
+        <div class="truncate">
+          <span class="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">${escapeHtml(item.source_name)}</span>
+          <h4 class="font-bold text-xs text-slate-800 truncate mt-1">${escapeHtml(item.title)}</h4>
+          <p class="text-[11px] text-slate-500">${escapeHtml(item.place_name || item.region)} · ${escapeHtml(item.target_age)}</p>
+        </div>
+        <span class="shrink-0 text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded-lg">${escapeHtml(live.d_day || live.status)}</span>
       </div>
-      <span class="shrink-0 text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded-lg">${item.d_day || item.status}</span>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 }
 
 // 11. 모달 제어
+function handleModalImageError() {
+  const imgContainer = document.getElementById("modal-image-container");
+  const modalImg = document.getElementById("modal-image");
+  if (imgContainer) {
+    imgContainer.style.display = "none";
+    imgContainer.classList.add("hidden");
+  }
+  if (modalImg) modalImg.removeAttribute("src");
+}
+
 function openDetailModal(id) {
   try {
     const item = allActivities.find(a => a.id === id);
@@ -613,54 +809,64 @@ function openDetailModal(id) {
     }
 
     currentModalActivity = item;
+    const live = item._live || { status: item.status, d_day: item.d_day };
     const setElemText = (elId, text) => {
       const el = document.getElementById(elId);
       if (el) el.textContent = text || "";
     };
 
     setElemText("modal-category-badge", item.category || "기타");
-    setElemText("modal-dday-badge", item.d_day || item.status || "D-Day");
+    setElemText("modal-dday-badge", live.d_day || live.status || "확인");
     setElemText("modal-cost-badge", item.cost_type || "무료");
     setElemText("modal-title", item.title || "행사 안내");
     setElemText("modal-place", item.place_name || item.region || "상세 안내 참조");
     setElemText("modal-address", item.address || item.place_name || "");
     setElemText("modal-source", item.source_name || "공식 주최 기관");
     setElemText("modal-age", item.target_age || "전연령");
-    setElemText("modal-apply-period", `${item.apply_start || '상시'} ~ ${item.apply_end || '선착순 마감'}`);
-    setElemText("modal-event-period", `${item.event_start || '상세 안내 참조'} ${item.event_end && item.event_end !== item.event_start ? '~ ' + item.event_end : ''}`);
+
+    if (item.is_ongoing) {
+      setElemText("modal-apply-period", "상시 운영 (공식 포털 접수 일정 확인)");
+      setElemText("modal-event-period", "상시 운영 / 회차별 일정 확인");
+    } else {
+      const applyPeriod = (item.apply_start || item.apply_end)
+        ? `${item.apply_start || "공지 참조"} ~ ${item.apply_end || "선착순 마감"}`
+        : "상세 공지 확인";
+      const eventPeriod = item.event_start
+        ? `${item.event_start}${item.event_end && item.event_end !== item.event_start ? " ~ " + item.event_end : ""}`
+        : "상세 공지 확인";
+      setElemText("modal-apply-period", applyPeriod);
+      setElemText("modal-event-period", eventPeriod);
+    }
+
     setElemText("modal-cost-info", item.cost_info || item.cost_type || "무료");
     setElemText("modal-description", item.description || "상세 페이지를 통해 상세한 안내를 확인해 주세요.");
 
     const tagsContainer = document.getElementById("modal-tags");
     if (tagsContainer) {
-      tagsContainer.innerHTML = (item.tags || []).map(t => `<span class="bg-slate-100 text-slate-600 px-2 py-1 rounded-md text-[11px] font-medium">${t}</span>`).join("");
+      tagsContainer.innerHTML = (item.tags || []).map(t => `<span class="bg-slate-100 text-slate-600 px-2 py-1 rounded-md text-[11px] font-medium">${escapeHtml(t)}</span>`).join("");
     }
 
-    // 🖼️ 실제 포스터 / 안내 이미지 표시 (기본 파비콘 제외)
     const imgContainer = document.getElementById("modal-image-container");
     const modalImg = document.getElementById("modal-image");
     if (imgContainer && modalImg) {
-      if (item.image_url && !item.image_url.includes("favicon") && !item.image_url.endsWith(".ico")) {
-        modalImg.src = item.image_url;
-        modalImg.alt = item.title;
+      const imgHref = safeUrl(item.image_url);
+      if (imgHref !== "#" && !imgHref.includes("favicon") && !imgHref.endsWith(".ico")) {
+        modalImg.src = imgHref;
+        modalImg.alt = item.title || "포스터 이미지";
         imgContainer.style.display = "block";
         imgContainer.classList.remove("hidden");
       } else {
-        imgContainer.style.display = "none";
-        imgContainer.classList.add("hidden");
-        modalImg.src = "";
+        handleModalImageError();
       }
     }
 
-    // 공식 예매/상세 페이지 다이렉트 URL
     const urlBtn = document.getElementById("modal-url-btn");
     if (urlBtn) {
-      urlBtn.href = item.url || "#";
+      urlBtn.href = safeUrl(item.url);
     }
 
     updateModalBookmarkBtn(item.id);
 
-    // 📱 모바일 뒤로가기 대응: 가상 히스토리 스택 추가
     if (!window.location.hash.includes("detail")) {
       try {
         history.pushState({ modalOpen: true }, "", "#detail");
@@ -683,7 +889,8 @@ function openDetailModal(id) {
 
 function openOriginalImage() {
   if (currentModalActivity && currentModalActivity.image_url) {
-    window.open(currentModalActivity.image_url, "_blank");
+    const u = safeUrl(currentModalActivity.image_url);
+    if (u !== "#") window.open(u, "_blank", "noopener,noreferrer");
   }
 }
 
@@ -713,8 +920,7 @@ function closeModal() {
     modal.classList.add("hidden");
     modal.classList.remove("flex");
     document.body.style.overflow = "auto";
-    
-    // URL 해시가 남아있으면 히스토리 되돌리기
+
     if (window.location.hash.includes("detail")) {
       try {
         history.back();
@@ -725,7 +931,6 @@ function closeModal() {
   }
 }
 
-// 📱 스마트폰 뒤로가기(제스처/버튼) 감지하여 모달만 안전하게 닫기
 window.addEventListener("popstate", () => {
   const modal = document.getElementById("detail-modal");
   if (modal && modal.style.display !== "none" && !modal.classList.contains("hidden")) {
@@ -736,7 +941,6 @@ window.addEventListener("popstate", () => {
   }
 });
 
-// ESC 키 및 배경 클릭 시 모달 닫기
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeModal();

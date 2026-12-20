@@ -1,40 +1,51 @@
 @echo off
-chcp 65001 > nul
 cd /d "%~dp0"
 title GitHub Push - Kids Activity Finder
 
 echo ========================================================
-echo   [Kids Activity Finder] GitHub Push and Deploy
+echo   [Kids Activity Finder] GitHub Sync and Deploy
 echo ========================================================
 echo.
 
-git config user.name "successjo0528-ux"
-git config user.email "successjo0528@gmail.com"
+git branch -M main >nul 2>&1
 
-git branch -M main
+git remote get-url origin >nul 2>&1
+if %errorlevel% neq 0 (
+    git remote add origin https://github.com/successjo0528-ux/Kids_Activity_Finder.git
+)
 
-git remote remove origin >nul 2>&1
-git remote add origin https://github.com/successjo0528-ux/Kids_Activity_Finder.git
+echo [*] Pulling latest remote changes (rebase)...
+git pull --rebase origin main
+if %errorlevel% neq 0 (
+    echo [ERROR] Rebase conflict or network failure. Resolve git status and retry.
+    pause
+    exit /b 1
+)
 
-echo [*] Staging all files...
-git add .
+echo [*] Staging updated files...
+git add -A
 
-echo [*] Committing changes...
-git commit -m "Deploy Kids Activity Finder update and align deployment pipeline with Global Macro Briefing" >nul 2>&1
+git diff --staged --quiet
+if %errorlevel% equ 0 (
+    echo [*] No local changes to commit.
+) else (
+    echo [*] Committing changes...
+    git commit -m "chore: update Kids Activity Finder data and app"
+)
 
 echo.
-echo [*] Pushing to GitHub...
+echo [*] Pushing to origin/main...
 git push -u origin main
 
 if %errorlevel% equ 0 (
     echo.
     echo ========================================================
-    echo   [성공] GitHub 업로드 및 배포가 완료되었습니다!
+    echo   [OK] GitHub push completed successfully!
     echo ========================================================
 ) else (
     echo.
     echo ========================================================
-    echo   [오류] GitHub 푸시 중 문제가 발생했습니다.
+    echo   [ERROR] GitHub push failed. Check network or auth.
     echo ========================================================
 )
 

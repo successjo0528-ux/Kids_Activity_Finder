@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -19,7 +19,7 @@
   <!-- Tailwind CSS & FontAwesome Icons -->
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=20260826_09">
+  <link rel="stylesheet" href="style.css?v=20261220_02">
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
 
@@ -33,7 +33,7 @@
             <h1 class="font-bold text-base sm:text-lg leading-tight text-indigo-900 tracking-tight">Kids Activity Finder</h1>
             <!-- 🟢 통합 갱신 시간 상태 뱃지 (PC/모바일 공통) -->
             <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] sm:text-[11px] font-medium shadow-xs" id="update-status-badge">
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+              <span id="update-status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
               <span id="last-updated-text">데이터 로딩 중...</span>
             </div>
           </div>
@@ -113,10 +113,10 @@
         <button class="chip" data-category="과학박물관" onclick="setCategory('과학박물관')">🔬 박물관·미술관·과학관</button>
         <button class="chip" data-category="AI코딩대회" onclick="setCategory('AI코딩대회')">🤖 AI & 코딩대회</button>
         <button class="chip" data-category="미술글짓기" onclick="setCategory('미술글짓기')">🎨 미술·글짓기</button>
-        <button class="chip" data-category="스포츠대회" onclick="setCategory('스포츠대회')">🥋 스포츠·태권도·수영</button>
+        <button class="chip" data-category="스포츠대회" onclick="setCategory('스포츠대회')">🥋 스포츠·태권도·마라톤</button>
         <button class="chip" data-category="도서관체험" onclick="setCategory('도서관체험')">📚 공공도서관 (성남·인천·포항)</button>
         <button class="chip" data-category="지자체체험" onclick="setCategory('지자체체험')">🏛️ 시청·지자체</button>
-        <button class="chip" data-category="음악공연" onclick="setCategory('음악공연')">🎵 음악회·콘서트</button>
+        <button class="chip" data-category="음악공연" onclick="setCategory('음악공연')">🎵 음악회·콩쿠르</button>
         <button class="chip" data-category="키즈플랫폼" onclick="setCategory('키즈플랫폼')">🏢 백화점·문화센터</button>
       </div>
     </div>
@@ -126,6 +126,14 @@
   <section class="bg-slate-100/90 border-b border-slate-200 py-1.5">
     <div class="max-w-6xl mx-auto px-4 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex flex-wrap items-center gap-2">
+        <!-- 운영 유형 필터 -->
+        <select id="filter-status" onchange="applyFilters()" class="bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-700 font-medium focus:ring-1 focus:ring-indigo-500 focus:outline-none">
+          <option value="전체">📌 일정: 전체</option>
+          <option value="limited">⏰ 기간한정 행사·접수만</option>
+          <option value="upcoming">🗓️ 접수예정</option>
+          <option value="ongoing">🏛️ 상시운영·예약처</option>
+        </select>
+
         <!-- 세부 지역 필터 -->
         <select id="filter-region" onchange="applyFilters()" class="bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-700 font-medium focus:ring-1 focus:ring-indigo-500 focus:outline-none">
           <option value="전체">📍 세부 지역: 전체</option>
@@ -157,7 +165,6 @@
         <select id="filter-cost" onchange="applyFilters()" class="bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-700 font-medium focus:ring-1 focus:ring-indigo-500 focus:outline-none">
           <option value="전체">💰 비용: 전체</option>
           <option value="무료">무료만 보기</option>
-          <option value="참관무료">참관/관람 무료</option>
           <option value="유료">유료</option>
         </select>
 
@@ -200,7 +207,7 @@
     <div id="view-calendar-container" class="hidden">
       <div class="bg-white rounded-2xl p-4 sm:p-6 shadow-sm border border-slate-200">
         <div class="flex items-center justify-between mb-4">
-          <h2 id="calendar-month-title" class="text-base sm:text-lg font-bold text-slate-800">2026년 8월</h2>
+          <h2 id="calendar-month-title" class="text-base sm:text-lg font-bold text-slate-800">2026년 12월</h2>
           <div class="flex gap-1.5">
             <button onclick="prevMonth()" class="p-2 rounded-lg hover:bg-slate-100 text-slate-600 text-sm">
               <i class="fa-solid fa-chevron-left"></i>
@@ -272,7 +279,7 @@
 
         <!-- 🖼️ 상세 포스터 / 안내 이미지 뷰어 -->
         <div id="modal-image-container" class="hidden overflow-hidden rounded-xl bg-slate-50 border border-slate-200">
-          <img id="modal-image" src="" alt="포스터 이미지" class="w-full max-h-80 object-contain mx-auto transition hover:scale-102 duration-300 cursor-pointer" onclick="openOriginalImage()">
+          <img id="modal-image" src="" alt="포스터 이미지" class="w-full max-h-80 object-contain mx-auto transition hover:scale-102 duration-300 cursor-pointer" onclick="openOriginalImage()" onerror="handleModalImageError()">
           <div class="text-[11px] text-slate-400 text-center py-1.5 bg-slate-100/70 border-t border-slate-100 flex items-center justify-center gap-1">
             <i class="fa-solid fa-magnifying-glass-plus text-indigo-400"></i>
             <span>이미지를 클릭/터치하면 원본 크기로 크게 보실 수 있습니다</span>
@@ -301,7 +308,7 @@
             <i class="fa-solid fa-calendar-check text-indigo-500 mt-0.5 text-xs w-4"></i>
             <div>
               <strong class="text-slate-800 block text-xs">접수/예매 기간</strong>
-              <span id="modal-apply-period" class="text-slate-600">2026-08-20 ~ 2026-08-25</span>
+              <span id="modal-apply-period" class="text-slate-600">상시 확인</span>
             </div>
           </div>
 
@@ -309,7 +316,7 @@
             <i class="fa-solid fa-flag-checkered text-indigo-500 mt-0.5 text-xs w-4"></i>
             <div>
               <strong class="text-slate-800 block text-xs">공연 / 행사 일시</strong>
-              <span id="modal-event-period" class="text-slate-600">2026-08-30</span>
+              <span id="modal-event-period" class="text-slate-600">상세 안내 참조</span>
             </div>
           </div>
 
@@ -350,7 +357,7 @@
         <button id="modal-bookmark-btn" onclick="toggleModalBookmark()" class="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 transition">
           <i class="fa-regular fa-heart text-rose-500"></i><span>찜하기</span>
         </button>
-        <a id="modal-url-btn" href="#" target="_blank" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md shadow-indigo-200 transition">
+        <a id="modal-url-btn" href="#" target="_blank" rel="noopener noreferrer" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md shadow-indigo-200 transition">
           <span>공식 예매/상세 페이지 바로가기</span>
           <i class="fa-solid fa-arrow-up-right-from-square text-xs"></i>
         </a>
@@ -368,6 +375,6 @@
   </footer>
 
   <script src="data.js"></script>
-  <script src="app.js?v=20260827_01"></script>
+  <script src="app.js?v=20261220_02"></script>
 </body>
 </html>

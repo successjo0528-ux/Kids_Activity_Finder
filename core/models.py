@@ -1,7 +1,29 @@
 import hashlib
-from datetime import datetime, date
+from datetime import datetime, date, timezone, timedelta
 from typing import List, Optional, Dict, Any
 from dataclasses import dataclass, field, asdict
+
+# KST (Korea Standard Time, UTC+9)
+KST = timezone(timedelta(hours=9))
+
+
+def kst_now() -> datetime:
+    """한국 표준시(KST) 기준 현재 datetime 반환"""
+    return datetime.now(KST)
+
+
+def kst_today() -> date:
+    """한국 표준시(KST) 기준 오늘 date 반환"""
+    return kst_now().date()
+
+
+def _parse_ymd(val: Optional[str]) -> Optional[date]:
+    if not val or len(val) < 10:
+        return None
+    try:
+        return datetime.strptime(val[:10], "%Y-%m-%d").date()
+    except Exception:
+        return None
 
 
 @dataclass
@@ -27,43 +49,38 @@ class ActivityItem:
     url: str = ""
     image_url: str = ""
     description: str = ""
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    created_at: str = field(default_factory=lambda: kst_now().isoformat())
     id: str = ""
+    is_ongoing: bool = False
+    date_verified: bool = True
 
     def __post_init__(self):
-        # 고유 ID가 없으면 제목과 출처, 장소를 기반으로 해시 생성
+        # 고유 ID가 없으면 제목, 출처, 장소, 행사일/URL 기반으로 해시 생성
         if not self.id:
-            raw = f"{self.source_key}_{self.title}_{self.place_name}_{self.event_start}"
+            raw = f"{self.source_key}_{self.title}_{self.place_name}_{self.event_start or self.url}"
             self.id = hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
-        
-        # D-Day 및 상태 자동 계산
+
+        # KST 기준 D-Day 및 상태 자동 계산
         self._calculate_status_and_d_day()
 
     def _calculate_status_and_d_day(self):
-        today = date.today()
-        start_date = None
-        end_date = None
+        if self.is_ongoing:
+            self.status = "상시운영"
+            self.d_day = "상시"
+            return
 
-        if self.apply_start and len(self.apply_start) >= 10:
-            try:
-                start_date = datetime.strptime(self.apply_start[:10], "%Y-%m-%d").date()
-            except Exception:
-                pass
+        today = kst_today()
+        start_date = _parse_ymd(self.apply_start)
+        end_date = _parse_ymd(self.apply_end)
 
-        if self.apply_end and len(self.apply_end) >= 10:
-            try:
-                end_date = datetime.strptime(self.apply_end[:10], "%Y-%m-%d").date()
-            except Exception:
-                pass
-
-        # 1. 접수 시작일이 아직 미래인 경우 ➡️ 접수예정
+        # 1. 접수 시작일이 아직 미래인 경우 -> 접수예정
         if start_date and today < start_date:
             diff = (start_date - today).days
             self.status = "접수예정"
             self.d_day = f"D-{diff}"
             return
 
-        # 2. 접수 기간 중인 경우 (시작일 지남 ~ 마감일 전) ➡️ 접수중 / 마감임박
+        # 2. 접수 마감일이 있는 경우 -> 마감 / 마감임박 / 접수중
         if end_date:
             diff = (end_date - today).days
             if diff < 0:
@@ -80,22 +97,27 @@ class ActivityItem:
                 self.d_day = f"D-{diff}"
             return
 
-        # 3. 접수 일정이 없고 행사 시작일만 있는 경우
-        if self.event_start and len(self.event_start) >= 10:
-            try:
-                ev_date = datetime.strptime(self.event_start[:10], "%Y-%m-%d").date()
-                diff = (ev_date - today).days
-                if diff < 0:
-                    self.status = "종료"
-                    self.d_day = "종료"
-                elif diff == 0:
-                    self.status = "D-Day"
-                    self.d_day = "D-Day"
-                else:
-                    self.status = "진행예정"
-                    self.d_day = f"D-{diff}"
-            except Exception:
-                pass
+        # 3. 접수 일정이 없고 행사 시작/종료일만 있는 경우 (다일간 전시 포함)
+        ev_start = _parse_ymd(self.event_start)
+        ev_end = _parse_ymd(self.event_end)
+        if ev_start or ev_end:
+            ev_s = ev_start or ev_end
+            ev_e = ev_end or ev_start
+            if ev_e < today:
+                self.status = "종료"
+                self.d_day = "종료"
+            elif ev_s <= today <= ev_e:
+                self.status = "진행중"
+                self.d_day = "진행중"
+            else:
+                diff = (ev_s - today).days
+                self.status = "진행예정"
+                self.d_day = f"D-{diff}"
+            return
+
+        # 4. 날짜 정보가 없고 상시운영도 아닌 경우
+        self.status = "일정확인"
+        self.d_day = "상세확인"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
