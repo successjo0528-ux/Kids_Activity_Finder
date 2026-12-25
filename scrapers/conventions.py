@@ -143,6 +143,7 @@ class ConventionsScraper(BaseScraper):
             except Exception as e:
                 logger.warning(f"[{self.name}] 코엑스 {page}페이지 크롤링 실패: {e}")
 
+        self.enrich_items_links(items, max_workers=6, timeout=5)
         logger.info(f"[{self.name}] 코엑스 실시간 웹 크롤링 완료: 유효 행사 {len(items)}건 추출")
         return items
 
@@ -190,6 +191,7 @@ class ConventionsScraper(BaseScraper):
                 cost_type=ev["cost_type"],
                 cost_info=ev["cost_info"],
                 url=ev["url"],
+                homepage_url=ev["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=ev["description"],
                 is_ongoing=True,

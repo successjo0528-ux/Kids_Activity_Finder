@@ -370,6 +370,83 @@ class TestNewCrawlersParsing(unittest.TestCase):
             BeautifulSoup(sci_expired_html, "html.parser").select_one("li"), sci_exp_a["href"], "2026-12-20"
         ))
 
+    def test_classichub_new_programs_korean_dates_and_links(self):
+        ch_new_html = """
+        <a href="/programs/seed-comp-ck-202612030015">
+          콩쿠르 작곡 AiM 크리스마스 캐롤 공모전 주최: 나인뮤직 아카데미 2026년 12월 1일 ~ 12월 28일 D-3
+        </a>
+        """
+        ch_tilde_html = """
+        <a href="/programs/seed-comp-cg-sdQMKyQvpDLqclO8JeQK">
+          콩쿠르 피아노 성악 2027 빈국제음악콩쿠르 주최: 소리아트공연기획 ~ 2026년 12월 30일 D-5
+        </a>
+        """
+        item1 = ConcertsScraper.parse_classichub_card(
+            BeautifulSoup(ch_new_html, "html.parser").select_one("a"), "2026-12-25"
+        )
+        self.assertIsNotNone(item1)
+        self.assertEqual(item1.title, "AiM 크리스마스 캐롤 공모전")
+        self.assertEqual(item1.apply_start, "2026-12-01")
+        self.assertEqual(item1.apply_end, "2026-12-28")
+        self.assertEqual(item1.url, "https://www.classichub.co.kr/programs/seed-comp-ck-202612030015")
+
+        item2 = ConcertsScraper.parse_classichub_card(
+            BeautifulSoup(ch_tilde_html, "html.parser").select_one("a"), "2026-12-25"
+        )
+        self.assertIsNotNone(item2)
+        self.assertEqual(item2.title, "2027 빈국제음악콩쿠르")
+        self.assertEqual(item2.apply_end, "2026-12-30")
+
+    def test_external_link_extraction_and_noise_filter(self):
+        html = """
+        <html>
+          <header><a href="https://example.org/nav-link">바로가기</a></header>
+          <main>
+            <table>
+              <tr><th>홈페이지</th><td><a href="https://official-organizer.kr">https://official-organizer.kr</a></td></tr>
+              <tr><th>접수</th><td><a href="https://forms.gle/abc123">온라인 접수하기</a></td></tr>
+            </table>
+            <a href="https://www.instagram.com/official">인스타그램</a>
+            <a href="https://www.wevity.com/?c=find">내부링크</a>
+          </main>
+        </html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        hp, ap = BaseScraper.extract_external_links_from_soup(
+            soup, "https://www.wevity.com/?c=find&ix=1"
+        )
+        self.assertEqual(hp, "https://official-organizer.kr")
+        self.assertEqual(ap, "https://forms.gle/abc123")
+
+    def test_hybrid_source_preserves_live_cache_when_only_ongoing_returns(self):
+        today = kst_today()
+        future = (today + timedelta(days=5)).isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = os.path.join(tmp, "data")
+            web_dir = os.path.join(tmp, "web")
+            with patch.object(storage, "BASE_DIR", tmp), \
+                 patch.object(storage, "DATA_DIR", data_dir), \
+                 patch.object(storage, "WEB_DIR", web_dir), \
+                 patch.object(storage, "JSON_PATH", os.path.join(data_dir, "activities.json")), \
+                 patch.object(storage, "WEB_JSON_PATH", os.path.join(web_dir, "activities.json")), \
+                 patch.object(storage, "ROOT_JSON_PATH", os.path.join(tmp, "activities.json")):
+                live_cached = ActivityItem("concerts", "클래식허브", "기존콩쿠르", apply_end=future, url="https://example.com/c1")
+                portal_old = ActivityItem("concerts", "성남아트센터", "공식예매", is_ongoing=True, url="https://example.com/p1")
+                storage.save_activities([live_cached, portal_old], succeeded_sources={"concerts"}, live_succeeded_sources={"concerts"})
+
+                # 2차 실행: 클래식허브 실시간 0건, 상시 포털 1건만 성공한 하이브리드 상태
+                portal_new = ActivityItem("concerts", "성남아트센터", "공식예매", is_ongoing=True, url="https://example.com/p1", homepage_url="https://example.com/p1")
+                cnt = storage.save_activities([portal_new], succeeded_sources={"concerts"}, live_succeeded_sources=set())
+                self.assertEqual(cnt, 2)
+                loaded_titles = {it.title for it in storage.load_activities()}
+                self.assertEqual(loaded_titles, {"기존콩쿠르", "공식예매"})
+
+    def test_sanitize_text_double_escaped_entities(self):
+        self.assertEqual(
+            storage.sanitize_text("12월 23일 영등포티톡 &amp;#39;메리딸기 케이크 만들기&amp;#39;"),
+            "12월 23일 영등포티톡 '메리딸기 케이크 만들기'",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

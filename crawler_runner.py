@@ -27,7 +27,9 @@ def run_single_scraper(scraper_cls) -> Tuple[str, List[ActivityItem], bool]:
         start = time.time()
         results = scraper.scrape()
         elapsed = time.time() - start
-        print(f"[OK] [{scraper.name}] 수집 성공: {len(results)}건 ({elapsed:.2f}초)")
+        live_cnt = sum(1 for it in results if not it.is_ongoing)
+        ong_cnt = len(results) - live_cnt
+        print(f"[OK] [{scraper.name}] 수집 성공: {len(results)}건 (실시간 {live_cnt}건, 상시 {ong_cnt}건, {elapsed:.2f}초)")
         return scraper.source_key, results, True
     except Exception as e:
         print(f"[FAIL] [{scraper_cls.__name__}] 수집 실패: {e}")
@@ -43,6 +45,7 @@ def run_all_crawlers(parallel: bool = True) -> int:
 
     all_collected_items: List[ActivityItem] = []
     succeeded_sources = set()
+    live_succeeded_sources = set()
 
     if parallel:
         with ThreadPoolExecutor(max_workers=4) as executor:
@@ -52,16 +55,25 @@ def run_all_crawlers(parallel: bool = True) -> int:
                 all_collected_items.extend(items)
                 if ok and len(items) > 0:
                     succeeded_sources.add(source_key)
+                if ok and any(not it.is_ongoing for it in items):
+                    live_succeeded_sources.add(source_key)
     else:
         for cls in ALL_SCRAPERS:
             source_key, items, ok = run_single_scraper(cls)
             all_collected_items.extend(items)
             if ok and len(items) > 0:
                 succeeded_sources.add(source_key)
+            if ok and any(not it.is_ongoing for it in items):
+                live_succeeded_sources.add(source_key)
             time.sleep(0.3)
 
     print("-" * 60)
-    total_saved = save_activities(all_collected_items, succeeded_sources=succeeded_sources)
+    total_saved = save_activities(
+        all_collected_items,
+        succeeded_sources=succeeded_sources,
+        live_succeeded_sources=live_succeeded_sources,
+        prune_dead_urls=True,
+    )
     print(f"[완료] 모든 수집 완료! 총 {total_saved}개의 활동 데이터가 data/, web/, 루트 폴더에 동기화되었습니다.")
     print("=" * 60)
     return total_saved

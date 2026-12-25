@@ -449,6 +449,14 @@ class ContestsScraper(BaseScraper):
                 tags.append("#음악콩쿠르")
         tags.extend(["#씽굿", f"#{organ}"])
 
+        raw_hp = cls.normalize_http_url(row.get("hompage_url") or row.get("homepage_url") or "")
+        hp_url, ap_url = "", ""
+        if raw_hp:
+            if any(k in raw_hp.lower() for k in ("/apply", "form", "forms.gle", "naver.me")):
+                ap_url = raw_hp
+            else:
+                hp_url = raw_hp
+
         return ActivityItem(
             source_key="contests",
             source_name=f"씽굿 ({organ})",
@@ -466,6 +474,8 @@ class ContestsScraper(BaseScraper):
             event_start=apply_end,
             event_end=apply_end,
             url=f"https://www.thinkcontest.com/thinkgood/user/contest/view.do?contest_pk={pk}",
+            homepage_url=hp_url,
+            apply_url=ap_url,
             image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
             description=f"{title}\n- 주최: {organ}\n- 분야: {field_nm}\n- 대상: {qual[:60]}\n- 접수기간: {apply_start or today_str} ~ {apply_end}",
             date_verified=True,
@@ -762,6 +772,10 @@ class ContestsScraper(BaseScraper):
         for it in wevity_items + ck_items + think_items + allcon_items + ilove_items + kcf_items + shankook_items:
             if not any(x.title == it.title or x.url == it.url for x in items):
                 items.append(it)
+
+        # 위비티·콘테스트코리아·올콘 등 공식 홈페이지/온라인 접수 링크 미보유 항목 병렬 추출
+        to_enrich = [it for it in items if not it.homepage_url and not it.apply_url]
+        self.enrich_items_links(to_enrich, max_workers=8, timeout=5)
 
         logger.info(
             f"[{self.name}] 실시간 공모전 수집 완료: 위비티 {len(wevity_items)}건, "

@@ -33,6 +33,68 @@ function safeUrl(url) {
   return /^https?:\/\//i.test(s) ? s : "#";
 }
 
+function getDomainLabel(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function buildItemLinks(item) {
+  const links = [];
+  const seen = new Set();
+
+  const pushLink = (urlRaw, label, kind) => {
+    const href = safeUrl(urlRaw);
+    if (href === "#" || seen.has(href)) return;
+    seen.add(href);
+    links.push({ href, label, kind, domain: getDomainLabel(href) });
+  };
+
+  const applyHref = safeUrl(item.apply_url);
+  const homeHref = safeUrl(item.homepage_url);
+  const srcHref = safeUrl(item.url);
+
+  if (applyHref !== "#") {
+    pushLink(applyHref, "온라인 신청 / 접수 페이지 바로가기", "apply");
+  }
+  if (homeHref !== "#") {
+    pushLink(homeHref, "공식 홈페이지 바로가기", "homepage");
+  }
+  if (srcHref !== "#") {
+    const hasDirect = applyHref !== "#" || homeHref !== "#";
+    const fallbackLabel = item.is_ongoing
+      ? "공식 홈페이지 / 예약 페이지 바로가기"
+      : "공식 상세 / 신청 페이지 바로가기";
+    pushLink(srcHref, hasDirect ? "상세 공지 / 요강 원문 보기" : fallbackLabel, hasDirect ? "source" : "primary");
+  }
+  return links;
+}
+
+function linkifyDescription(text) {
+  const raw = String(text ?? "");
+  const urlRe = /https?:\/\/[^\s<>"'()]+/gi;
+  let out = "";
+  let lastIdx = 0;
+  let match;
+  while ((match = urlRe.exec(raw)) !== null) {
+    out += escapeHtml(raw.slice(lastIdx, match.index));
+    const cleaned = match[0].replace(/[),.;\]]+$/, "");
+    const trailing = match[0].slice(cleaned.length);
+    const href = safeUrl(cleaned);
+    if (href !== "#") {
+      out += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 underline break-all hover:text-indigo-800">${escapeHtml(cleaned)}</a>`;
+    } else {
+      out += escapeHtml(cleaned);
+    }
+    out += escapeHtml(trailing);
+    lastIdx = urlRe.lastIndex;
+  }
+  out += escapeHtml(raw.slice(lastIdx));
+  return out;
+}
+
 // KST 날짜 유틸 (UTC 오차 방지)
 function getKstTodayStr() {
   try {
@@ -626,6 +688,13 @@ function renderCards() {
       }
     }
 
+    const directHref = safeUrl(item.apply_url) !== "#"
+      ? safeUrl(item.apply_url)
+      : (safeUrl(item.homepage_url) !== "#" ? safeUrl(item.homepage_url) : safeUrl(item.url));
+    const quickLinkHtml = directHref !== "#"
+      ? `<a href="${escapeHtml(directHref)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="text-[11px] text-slate-500 hover:text-indigo-600 font-semibold flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-indigo-50 transition" title="공식 홈페이지/신청 페이지 바로가기">바로가기 <i class="fa-solid fa-arrow-up-right-from-square text-[9px]"></i></a>`
+      : "";
+
     return `
       <div class="activity-card" onclick="openDetailModal('${safeId}')">
         <div>
@@ -659,13 +728,16 @@ function renderCards() {
           </div>
         </div>
 
-        <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
+        <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
           <span class="${ddayBadgeClass} px-2.5 py-0.5 rounded-full text-[11px] font-bold">
             ${escapeHtml(ddayLabel)}
           </span>
-          <span class="text-[11px] text-indigo-600 font-semibold flex items-center gap-1">
-            상세보기 <i class="fa-solid fa-chevron-right text-[9px]"></i>
-          </span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            ${quickLinkHtml}
+            <span class="text-[11px] text-indigo-600 font-semibold flex items-center gap-1">
+              상세보기 <i class="fa-solid fa-chevron-right text-[9px]"></i>
+            </span>
+          </div>
         </div>
       </div>
     `;
@@ -839,7 +911,60 @@ function openDetailModal(id) {
     }
 
     setElemText("modal-cost-info", item.cost_info || item.cost_type || "무료");
-    setElemText("modal-description", item.description || "상세 페이지를 통해 상세한 안내를 확인해 주세요.");
+
+    const descEl = document.getElementById("modal-description");
+    if (descEl) {
+      descEl.innerHTML = linkifyDescription(item.description || "상세 페이지를 통해 상세한 안내를 확인해 주세요.");
+    }
+
+    const links = buildItemLinks(item);
+    const linksSection = document.getElementById("modal-links-section");
+    const linksList = document.getElementById("modal-links-list");
+    if (linksSection && linksList) {
+      if (links.length > 0) {
+        linksList.innerHTML = links.map(lk => {
+          const styleMap = {
+            apply: "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs",
+            homepage: "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs",
+            primary: "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs",
+            source: "bg-white hover:bg-slate-100 text-slate-700 border-slate-200",
+          };
+          const cls = styleMap[lk.kind] || styleMap.source;
+          const domainBadge = lk.domain
+            ? `<span class="text-[10px] opacity-80 truncate max-w-[140px]">${escapeHtml(lk.domain)}</span>`
+            : "";
+          return `
+            <a href="${escapeHtml(lk.href)}" target="_blank" rel="noopener noreferrer"
+               class="w-full px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 transition ${cls}">
+              <span class="flex items-center gap-1.5 truncate">
+                <i class="fa-solid fa-globe text-[11px] shrink-0"></i>
+                <span class="truncate">${escapeHtml(lk.label)}</span>
+              </span>
+              <span class="flex items-center gap-1.5 shrink-0">
+                ${domainBadge}
+                <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
+              </span>
+            </a>
+          `;
+        }).join("");
+        linksSection.classList.remove("hidden");
+      } else {
+        linksList.innerHTML = `<div class="text-[11px] text-slate-500">제공된 공식 URL이 없습니다.</div>`;
+        linksSection.classList.remove("hidden");
+      }
+    }
+
+    const sourceLinkEl = document.getElementById("modal-source-link");
+    if (sourceLinkEl) {
+      const srcTarget = links[0] ? links[0].href : safeUrl(item.url);
+      if (srcTarget !== "#") {
+        sourceLinkEl.href = srcTarget;
+        sourceLinkEl.classList.remove("pointer-events-none", "text-slate-500");
+      } else {
+        sourceLinkEl.removeAttribute("href");
+        sourceLinkEl.classList.add("pointer-events-none", "text-slate-500");
+      }
+    }
 
     const tagsContainer = document.getElementById("modal-tags");
     if (tagsContainer) {
@@ -861,9 +986,40 @@ function openDetailModal(id) {
     }
 
     const urlBtn = document.getElementById("modal-url-btn");
+    const urlBtnLabel = document.getElementById("modal-url-btn-label");
+    const sourceUrlBtn = document.getElementById("modal-source-url-btn");
+    const primaryLink = links[0] || null;
+    const rawSrcHref = safeUrl(item.url);
+
     if (urlBtn) {
-      urlBtn.href = safeUrl(item.url);
+      if (primaryLink) {
+        urlBtn.href = primaryLink.href;
+        urlBtn.classList.remove("opacity-50", "pointer-events-none");
+        if (urlBtnLabel) {
+          urlBtnLabel.textContent = primaryLink.kind === "apply"
+            ? "신청 페이지 바로가기"
+            : (primaryLink.kind === "homepage" ? "공식 홈페이지 바로가기" : "공식 예매/상세 페이지 바로가기");
+        }
+      } else {
+        urlBtn.href = "#";
+        urlBtn.classList.add("opacity-50", "pointer-events-none");
+        if (urlBtnLabel) urlBtnLabel.textContent = "연결된 페이지 없음";
+      }
     }
+
+    if (sourceUrlBtn) {
+      if (primaryLink && rawSrcHref !== "#" && rawSrcHref !== primaryLink.href) {
+        sourceUrlBtn.href = rawSrcHref;
+        sourceUrlBtn.classList.remove("hidden");
+        sourceUrlBtn.classList.add("flex");
+      } else {
+        sourceUrlBtn.classList.add("hidden");
+        sourceUrlBtn.classList.remove("flex");
+      }
+    }
+
+    const modalBody = document.getElementById("modal-body");
+    if (modalBody) modalBody.scrollTop = 0;
 
     updateModalBookmarkBtn(item.id);
 

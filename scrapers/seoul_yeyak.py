@@ -147,6 +147,7 @@ class SeoulYeyakScraper(BaseScraper):
             event_start=event_start,
             event_end=event_end,
             url=detail_url,
+            apply_url=detail_url,
             image_url=img_url or "https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
             description=f"{title}\n- 장소: {place_name}\n- 이용대상: {target_age}\n- 접수기간: {apply_start} ~ {apply_end}",
             date_verified=bool(apply_end or event_start),

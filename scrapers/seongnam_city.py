@@ -91,6 +91,7 @@ class SeongnamCityScraper(BaseScraper):
                 cost_type=ev["cost_type"],
                 cost_info=ev["cost_info"],
                 url=ev["url"],
+                homepage_url=ev["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=ev["description"],
                 is_ongoing=True,

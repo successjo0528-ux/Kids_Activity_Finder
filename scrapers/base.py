@@ -2,10 +2,13 @@ import logging
 import re
 import time
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, date
-from typing import List, Optional
+from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 import requests
 import urllib3
+from bs4 import BeautifulSoup
 from core.models import ActivityItem, kst_today
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -22,6 +25,28 @@ _CLOSED_BODY_RE = re.compile(
     r'(?:접수|모집|신청|예약)\s*(?:이|가)?\s*(?:조기\s*)?(?:마감되었습니다|종료되었습니다|완료되었습니다)|'
     r'선착순\s*마감(?:되었습니다)?|'
     r'정원\s*마감(?:되었습니다)?'
+)
+
+_NOISE_LINK_DOMAINS = (
+    "facebook.com", "twitter.com", "x.com", "instagram.com", "youtube.com", "youtu.be",
+    "pf.kakao.com", "story.kakao.com", "band.us", "linkedin.com", "pinterest.com",
+    "play.google.com", "apps.apple.com", "view.officeapps.live.com",
+    "share.naver.com", "blog.naver.com/share", "google.com/maps",
+)
+
+_APPLY_LABEL_KWS = (
+    "온라인 접수", "수강신청", "신청하기", "접수처", "접수하기",
+    "신청 바로가기", "예매하기", "사전등록", "참가신청", "지원하기",
+)
+_APPLY_URL_KWS = (
+    "sugang.", "yeyak.", "forms.gle", "docs.google.com/forms",
+    "naver.me", "/apply", "conguid.com",
+)
+_HOMEPAGE_LABEL_KWS = (
+    "홈페이지", "공식 사이트", "공식사이트", "관련사이트", "홈페이지 바로가기", "바로가기",
+)
+_HOMEPAGE_EXCLUDE_KWS = (
+    "진로지원센터", "링크드인", "타기관 추천도서", "view.officeapps",
 )
 
 
@@ -168,3 +193,148 @@ class BaseScraper(ABC):
             return datetime(year, month, day).strftime("%Y-%m-%d")
         except ValueError:
             return ""
+
+    @staticmethod
+    def normalize_http_url(raw: str) -> str:
+        """외부 공식 링크 URL을 정제하고 SNS/공유/노이즈 도메인을 제외"""
+        s = (raw or "").strip().strip("'\"")
+        s = re.sub(r"[),;\]>]+$", "", s).strip()
+        if not re.match(r"^https?://", s, re.IGNORECASE):
+            return ""
+        low = s.lower()
+        if any(nd in low for nd in _NOISE_LINK_DOMAINS):
+            return ""
+        return s
+
+    @classmethod
+    def extract_external_links_from_soup(cls, soup, source_url: str, scope=None) -> Tuple[str, str]:
+        """상세 페이지 HTML에서 공식 홈페이지(homepage_url)와 신청 페이지(apply_url) 추출"""
+        if soup is None:
+            return "", ""
+
+        source_host = urlparse(source_url).netloc.lower().lstrip("www.")
+        root = scope or soup
+
+        def _is_same_aggregator(url: str) -> bool:
+            host = urlparse(url).netloc.lower().lstrip("www.")
+            if not host or not source_host:
+                return False
+            return host == source_host
+
+        def _iter_containers():
+            if scope is not None:
+                return [scope]
+            body = soup.find("body") or soup
+            filtered = []
+            for el in body.find_all(["main", "article", "section", "div", "table"], recursive=False):
+                if el.name in ("header", "nav", "footer"):
+                    continue
+                filtered.append(el)
+            return filtered or [body]
+
+        apply_url = ""
+        homepage_url = ""
+
+        # header/nav/footer 내부 링크는 제외하고 본문 영역 우선 탐색
+        def _in_chrome(tag) -> bool:
+            if scope is not None:
+                return False
+            return tag.find_parent(["header", "nav", "footer"]) is not None
+
+        candidates = []
+        for container in _iter_containers():
+            for a in container.select("a[href]"):
+                if _in_chrome(a):
+                    continue
+                href = cls.normalize_http_url(a.get("href", ""))
+                if not href or _is_same_aggregator(href):
+                    continue
+                a_text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+                parent = a.find_parent(["tr", "li", "dl", "p", "div"])
+                ctx_text = ""
+                if parent is not None:
+                    p_txt = re.sub(r"\s+", " ", parent.get_text(" ", strip=True))
+                    if len(p_txt) < 220:
+                        ctx_text = p_txt
+                candidates.append((href, a_text, ctx_text))
+
+        # 1. apply_url 우선 탐색
+        for href, a_text, ctx_text in candidates:
+            combo_txt = f"{a_text} {ctx_text}"
+            if any(ex in combo_txt or ex in href.lower() for ex in _HOMEPAGE_EXCLUDE_KWS):
+                continue
+            if any(kw in combo_txt for kw in _APPLY_LABEL_KWS) or any(kw in href.lower() for kw in _APPLY_URL_KWS):
+                apply_url = href
+                break
+
+        # 2. homepage_url 탐색
+        for href, a_text, ctx_text in candidates:
+            combo_txt = f"{a_text} {ctx_text}"
+            if any(ex in combo_txt or ex in href.lower() for ex in _HOMEPAGE_EXCLUDE_KWS):
+                continue
+            if any(kw in combo_txt for kw in _HOMEPAGE_LABEL_KWS) or a_text.startswith("http"):
+                if href != apply_url:
+                    homepage_url = href
+                    break
+
+        # 3. scope가 지정된 본문에서 앵커가 전혀 없으면 텍스트 내 URL 보조 추출
+        if scope is not None and not apply_url and not homepage_url:
+            raw_txt = scope.get_text(" ", strip=True)
+            for m in re.findall(r"https?://[^\s<>\"'()]+", raw_txt):
+                cand = cls.normalize_http_url(m)
+                if cand and not _is_same_aggregator(cand):
+                    if any(kw in cand.lower() for kw in _APPLY_URL_KWS):
+                        apply_url = cand
+                    else:
+                        homepage_url = cand
+                    break
+
+        return homepage_url, apply_url
+
+    def enrich_items_links(
+        self,
+        items: List[ActivityItem],
+        max_workers: int = 8,
+        timeout: int = 5,
+        content_selector: Optional[str] = None,
+        encoding: Optional[str] = None,
+    ) -> None:
+        """실시간 수집 항목들의 상세 페이지를 병렬 조회해 homepage_url / apply_url 보강"""
+        targets = [
+            it for it in items
+            if (not it.is_ongoing) and (not it.homepage_url and not it.apply_url) and it.url.startswith("http")
+        ]
+        if not targets:
+            return
+
+        def _fetch_and_extract(it: ActivityItem) -> Tuple[ActivityItem, str, str]:
+            try:
+                try:
+                    res = requests.get(it.url, headers=self.headers, timeout=timeout)
+                except requests.exceptions.SSLError:
+                    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                    res = requests.get(it.url, headers=self.headers, timeout=timeout, verify=False)
+                if res.status_code != 200:
+                    return it, "", ""
+                if encoding:
+                    html_txt = res.content.decode(encoding, errors="replace")
+                else:
+                    html_txt = self.decode_response(res)
+                soup = BeautifulSoup(html_txt, "html.parser")
+                scope = soup.select_one(content_selector) if content_selector else None
+                hp, ap = self.extract_external_links_from_soup(soup, it.url, scope=scope)
+                return it, hp, ap
+            except Exception:
+                return it, "", ""
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(_fetch_and_extract, it) for it in targets]
+            for fut in as_completed(futures):
+                try:
+                    it, hp, ap = fut.result()
+                    if hp and not it.homepage_url:
+                        it.homepage_url = hp
+                    if ap and not it.apply_url:
+                        it.apply_url = ap
+                except Exception:
+                    pass

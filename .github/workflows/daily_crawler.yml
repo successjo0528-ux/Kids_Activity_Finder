@@ -33,7 +33,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 🕷️ 10대 출처 실시간 크롤러 & 중복 제거 에이전트 실행
+      - name: 🕷️ 11대 출처 실시간 크롤러 & 중복 제거 에이전트 실행
         run: |
           python crawler_runner.py
 

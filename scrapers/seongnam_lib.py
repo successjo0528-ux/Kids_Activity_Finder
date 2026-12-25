@@ -149,6 +149,8 @@ class SeongnamLibraryScraper(BaseScraper):
             "event_end": "",
             "target_age": "",
             "place_name": "",
+            "homepage_url": "",
+            "apply_url": "",
             "image_url": "",
             "description": "",
             "is_closed": False,
@@ -187,6 +189,9 @@ class SeongnamLibraryScraper(BaseScraper):
 
         parsed = self._extract_dates_from_text(content_text, ref_date=ref_dt)
         result.update(parsed)
+        hp_url, ap_url = self.extract_external_links_from_soup(soup, detail_url, scope=content_elem)
+        result["homepage_url"] = hp_url
+        result["apply_url"] = ap_url
         return result
 
     def _resolve_dates_and_filter(
@@ -262,6 +267,9 @@ class SeongnamLibraryScraper(BaseScraper):
                 if not resolved:
                     continue
                 apply_start, apply_end, event_start, event_end, date_verified = resolved
+                apply_url = detail_info.get("apply_url", "")
+                if not apply_url and "배움숲" in (detail_info.get("description") or ""):
+                    apply_url = "https://sugang.seongnam.go.kr/"
 
                 items.append(ActivityItem(
                     source_key=self.source_key,
@@ -280,6 +288,8 @@ class SeongnamLibraryScraper(BaseScraper):
                     event_start=event_start,
                     event_end=event_end,
                     url=detail_url,
+                    homepage_url=detail_info.get("homepage_url", ""),
+                    apply_url=apply_url,
                     image_url=detail_info["image_url"] or "https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                     description=detail_info["description"] or f"성남시립 {lib_name} 어린이·가족 문화 체험 안내입니다.",
                     date_verified=date_verified,
@@ -330,6 +340,9 @@ class SeongnamLibraryScraper(BaseScraper):
                 if not resolved:
                     continue
                 apply_start, apply_end, event_start, event_end, date_verified = resolved
+                apply_url = detail_info.get("apply_url", "")
+                if not apply_url and any(k in (detail_info.get("description") or "") for k in ("홈페이지", "문화행사", "수강신청")):
+                    apply_url = "https://phlib.pohang.go.kr/"
 
                 items.append(ActivityItem(
                     source_key=self.source_key,
@@ -348,6 +361,8 @@ class SeongnamLibraryScraper(BaseScraper):
                     event_start=event_start,
                     event_end=event_end,
                     url=detail_url,
+                    homepage_url=detail_info.get("homepage_url", ""),
+                    apply_url=apply_url,
                     image_url=detail_info["image_url"] or "https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                     description=detail_info["description"] or f"{lib_branch}에서 운영하는 어린이·가족 문화 프로그램 안내입니다.",
                     date_verified=date_verified,
@@ -414,6 +429,8 @@ class SeongnamLibraryScraper(BaseScraper):
                 event_start=event_start,
                 event_end=event_end,
                 url=full_url,
+                homepage_url=detail_info.get("homepage_url", ""),
+                apply_url=detail_info.get("apply_url", ""),
                 image_url=detail_info["image_url"] or "https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=detail_info["description"] or f"인천 연수구립도서관에서 운영하는 {raw_title} 안내입니다.",
                 date_verified=date_verified,
@@ -462,6 +479,7 @@ class SeongnamLibraryScraper(BaseScraper):
                 cost_type="무료",
                 cost_info="도서관 홈페이지 무료 신청",
                 url=lib["url"],
+                homepage_url=lib["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=lib["description"],
                 is_ongoing=True,

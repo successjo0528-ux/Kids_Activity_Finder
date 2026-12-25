@@ -148,7 +148,9 @@ class SportsEventsScraper(BaseScraper):
                 it.title,
             )
         )
-        return items[:20]
+        selected = items[:20]
+        self.enrich_items_links(selected, max_workers=6, timeout=5, encoding="euc-kr")
+        return selected
 
     def scrape_kta(self, today: date) -> List[ActivityItem]:
         """대한태권도협회 연간일정(/e001) 및 연맹/시도 공지(/f002) 실시간 수집"""
@@ -384,6 +386,7 @@ class SportsEventsScraper(BaseScraper):
                 cost_type=ev["cost_type"],
                 cost_info=ev["cost_info"],
                 url=ev["url"],
+                homepage_url=ev["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=ev["description"],
                 is_ongoing=True,

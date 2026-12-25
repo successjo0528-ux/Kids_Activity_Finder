@@ -1,7 +1,7 @@
 # Kids Activity Finder (키즈 액티비티 파인더) 기획안
 
-> **문서 버전:** v4.1.0 (대회 소스 전 분야 실시간 확장 · 마감 누수 원천 차단 · 실시간 KST 정합성)  
-> **최종 개정일:** 2026-12-20 (아카이브 이관일: 2026-12-20)  
+> **문서 버전:** v4.2.0 (클래식허브 복구 · CI 안정화 · 상세 모달 홈페이지/신청 링크 직결)  
+> **최종 개정일:** 2026-12-25 (아카이브 이관일: 2026-12-20)  
 > **프로젝트 위치:** `G:\My Program\[Archive]\Kids_Activity_Finder\`  
 > **실행 파일:** `G:\My Program\[Archive]\Kids_Activity_Finder\run.bat`  
 > **웹 라이브 URL:** [https://successjo0528-ux.github.io/Kids_Activity_Finder/](https://successjo0528-ux.github.io/Kids_Activity_Finder/)  
@@ -43,6 +43,7 @@
    - 프론트엔드 단계(`app.js`): 브라우저 KST 오늘 날짜로 D-Day 실시간 재계산 및 만료 항목 자동 숨김 + 2일 초과 갱신 지연 경고.
 2. **프론트엔드 보안 & UX:**
    - `escapeHtml()` 및 `safeUrl()`로 XSS 차단, `rel="noopener noreferrer"` 적용.
+   - 상세 모달 단일 스크롤(`.modal-sheet` + `flex-1 min-h-0`)로 하단 버튼 바 잘림 방지, 제목 하단 전용 [홈페이지 · 신청 페이지 바로가기] 섹션(`apply_url`/`homepage_url`/`url` 직결), 본문 URL 자동 링크, 카드 `바로가기 ↗` 제공.
    - 운영유형(`기간한정`/`접수예정`/`상시운영`), 권역↔세부지역 충돌 해소, 최신등록순/마감임박순 정렬, 다일간 캘린더 표시 완비.
 3. **실행 및 배포:**
    - `launcher.py`: 0.5초 내 Edge 단독 앱 창 즉시 실행 + 백그라운드 크롤링(`/api/status` 자동 리로드) + 창 종료 시 서버 자동 종료.

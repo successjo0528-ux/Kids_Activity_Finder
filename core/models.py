@@ -47,6 +47,8 @@ class ActivityItem:
     status: str = "진행중"
     d_day: str = ""
     url: str = ""
+    homepage_url: str = ""
+    apply_url: str = ""
     image_url: str = ""
     description: str = ""
     created_at: str = field(default_factory=lambda: kst_now().isoformat())

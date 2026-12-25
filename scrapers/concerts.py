@@ -1,9 +1,13 @@
+from datetime import datetime
 import re
 from typing import List, Optional
 from bs4 import BeautifulSoup
 from core.models import ActivityItem, kst_today
 from .base import BaseScraper, logger
 
+_PROGRAM_TYPE_TOKENS = (
+    "콩쿠르", "평가회", "마스터클래스", "캠프·페스티벌", "장학·영재", "기타 프로그램",
+)
 _INSTRUMENT_TOKENS = (
     "피아노", "성악", "바이올린", "실내악", "작곡", "관악", "현악",
     "플룻", "플루트", "첼로", "비올라", "클래식기타", "타악기", "국악",
@@ -26,9 +30,9 @@ class ConcertsScraper(BaseScraper):
 
     @classmethod
     def parse_classichub_card(cls, card_a, today_str: str) -> Optional[ActivityItem]:
-        """클래식허브 단일 콩쿠르 카드 <a> 파싱"""
+        """클래식허브 단일 콩쿠르 카드 <a> 파싱 (/programs/ 및 레거시 /events/ 호환)"""
         href = (card_a.get("href") or "").strip()
-        if not href.startswith("/events/") or "test" in href.lower():
+        if not (href.startswith("/programs/") or href.startswith("/events/")) or "?" in href or "test" in href.lower():
             return None
 
         raw_text = re.sub(r"\s+", " ", card_a.get_text(" ", strip=True)).strip()
@@ -42,6 +46,8 @@ class ConcertsScraper(BaseScraper):
 
         if "주최/주관:" in raw_text:
             head, tail = [p.strip() for p in raw_text.split("주최/주관:", 1)]
+        elif "주최:" in raw_text:
+            head, tail = [p.strip() for p in raw_text.split("주최:", 1)]
         else:
             head, tail = raw_text, ""
 
@@ -50,6 +56,13 @@ class ConcertsScraper(BaseScraper):
         changed = True
         while changed:
             changed = False
+            for ptok in _PROGRAM_TYPE_TOKENS:
+                if title_work.startswith(ptok + " ") and len(title_work) > len(ptok) + 3:
+                    title_work = title_work[len(ptok):].strip()
+                    changed = True
+                    break
+            if changed:
+                continue
             for tok in _INSTRUMENT_TOKENS:
                 if title_work.startswith(tok + " ") and len(title_work) > len(tok) + 3:
                     inst_tags.append(f"#{tok}")
@@ -57,8 +70,11 @@ class ConcertsScraper(BaseScraper):
                     changed = True
                     break
 
-        title = re.split(r"\s+\d{4}[.\-]\d{1,2}[.\-]\d{1,2}", title_work)[0].strip()
-        title = re.sub(r"\s+~\s*$", "", title).strip()
+        title = re.split(
+            r"\s+(?:\d{4}[.\-]\d{1,2}[.\-]\d{1,2}|\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일)",
+            title_work,
+        )[0].strip()
+        title = re.sub(r"(?:\s+~|\s+오늘\s*마감|\s+D-\d+|\s+접수중|\s+접수예정)+\s*$", "", title).strip()
         if len(title) < 4 or cls.is_closed_announcement(title):
             return None
         if any(ex in title for ex in ("대학부 전용", "일반부 전용", "성인 전용")):
@@ -68,6 +84,27 @@ class ConcertsScraper(BaseScraper):
             f"{int(y):04d}-{int(m):02d}-{int(d):02d}"
             for y, m, d in re.findall(r"(\d{4})[.\-](\d{1,2})[.\-](\d{1,2})", raw_text)
         ]
+
+        # 신규 한글 날짜 형식(2026년 12월 1일 ~ 12월 25일 / ~ 2026년 12월 30일) 파싱
+        if not dates:
+            today_dt = datetime.strptime(today_str, "%Y-%m-%d").date()
+            ko_parts = re.findall(r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일", raw_text)
+            if ko_parts:
+                last_year = today_dt.year
+                for y_s, m_s, d_s in ko_parts:
+                    m_i, d_i = int(m_s), int(d_s)
+                    if y_s:
+                        y_i = int(y_s)
+                        last_year = y_i
+                    else:
+                        y_i = last_year
+                        if today_dt.month >= 11 and m_i <= 2 and last_year == today_dt.year:
+                            y_i += 1
+                    try:
+                        dates.append(f"{y_i:04d}-{m_i:02d}-{d_i:02d}")
+                    except ValueError:
+                        pass
+
         if len(dates) >= 2:
             apply_start, apply_end = dates[0], dates[1]
         elif len(dates) == 1:
@@ -80,7 +117,10 @@ class ConcertsScraper(BaseScraper):
 
         organ = "클래식허브 등록기관"
         if tail:
-            organ_part = re.split(r"\s*(?:\d{4}[.\-]\d{1,2}[.\-]\d{1,2}|~)", tail)[0].strip()
+            organ_part = re.split(
+                r"\s*(?:\d{4}[.\-]\d{1,2}[.\-]\d{1,2}|\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일|~|오늘\s*마감|D-\d+)",
+                tail,
+            )[0].strip()
             if organ_part:
                 organ = organ_part[:30]
 
@@ -119,21 +159,28 @@ class ConcertsScraper(BaseScraper):
         )
 
     def scrape_classichub(self) -> List[ActivityItem]:
-        """클래식허브 전국 음악 콩쿠르 실시간 HTML 크롤링"""
+        """클래식허브 전국 음악 콩쿠르 실시간 HTML 크롤링 (/programs 우선, /events 폴백)"""
         items: List[ActivityItem] = []
         today_str = kst_today().strftime("%Y-%m-%d")
-        html = self.fetch_url("https://www.classichub.co.kr/events?type=contest")
-        if not html:
-            return items
-
-        soup = BeautifulSoup(html, "html.parser")
         seen_urls = set()
-        for card_a in soup.select('a[href^="/events/"]'):
-            item = self.parse_classichub_card(card_a, today_str)
-            if item and item.url not in seen_urls and not any(x.title == item.title for x in items):
-                seen_urls.add(item.url)
-                items.append(item)
 
+        for target_url, selector in (
+            ("https://www.classichub.co.kr/programs?type=contest", 'a[href^="/programs/"]'),
+            ("https://www.classichub.co.kr/events?type=contest", 'a[href^="/events/"]'),
+        ):
+            html = self.fetch_url(target_url)
+            if not html:
+                continue
+            soup = BeautifulSoup(html, "html.parser")
+            for card_a in soup.select(selector):
+                item = self.parse_classichub_card(card_a, today_str)
+                if item and item.url not in seen_urls and not any(x.title == item.title for x in items):
+                    seen_urls.add(item.url)
+                    items.append(item)
+            if items:
+                break
+
+        self.enrich_items_links(items, max_workers=6, timeout=5)
         return items
 
     def scrape(self) -> List[ActivityItem]:
@@ -200,6 +247,7 @@ class ConcertsScraper(BaseScraper):
                 cost_type=ev["cost_type"],
                 cost_info=ev["cost_info"],
                 url=ev["url"],
+                homepage_url=ev["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=ev["description"],
                 is_ongoing=True,

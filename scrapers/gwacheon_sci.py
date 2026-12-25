@@ -134,6 +134,12 @@ class GwacheonScienceScraper(BaseScraper):
                     seen_urls.add(item.url)
                     items.append(item)
 
+        self.enrich_items_links(
+            items,
+            max_workers=6,
+            timeout=5,
+            content_selector=".board_view, .view_cont, .bbs_view, main, #contents",
+        )
         return items
 
     def scrape(self) -> List[ActivityItem]:
@@ -196,6 +202,7 @@ class GwacheonScienceScraper(BaseScraper):
                 cost_type=ev["cost_type"],
                 cost_info=ev["cost_info"],
                 url=ev["url"],
+                homepage_url=ev["url"],
                 image_url="https://ssl.pstatic.net/sstatic/search/favicon/favicon_191118_pc.ico",
                 description=ev["description"],
                 is_ongoing=True,
@@ -205,4 +212,10 @@ class GwacheonScienceScraper(BaseScraper):
 
         items = sci_items + portal_items
         logger.info(f"[{self.name}] 수집 완료: 사이언스올 {len(sci_items)}건 + 과천과학관 포털 {len(portal_items)}건 -> 총 {len(items)}건")
+        self.enrich_items_links(
+            items,
+            max_workers=6,
+            timeout=5,
+            content_selector=".board_view, .view_cont, .bbs_view, main, #contents",
+        )
         return items

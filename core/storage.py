@@ -2,9 +2,11 @@ import html
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import fields
 from datetime import datetime, timedelta
 from typing import List, Optional, Set
+import requests
 from .models import ActivityItem, KST, kst_now, kst_today
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,10 +34,14 @@ def ensure_dirs():
 
 
 def sanitize_text(text: str) -> str:
-    """깨진 한글 복구, U+FFFD 제거 및 HTML 엔티티 정제"""
+    """깨진 한글 복구, U+FFFD 제거 및 다중 이스케이프 HTML 엔티티 정제"""
     if not text or not isinstance(text, str):
         return text or ""
-    text = html.unescape(text)
+    for _ in range(3):
+        unescaped = html.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
     if any(c in text for c in ["ì", "ë", "í", "ê", "â", "ã", "å"]):
         try:
             recovered = text.encode("latin1").decode("utf-8")
@@ -57,8 +63,14 @@ def is_corrupted_item(item: ActivityItem) -> bool:
     return False
 
 
+def _clean_http_url(url: str) -> str:
+    """유효한 http/https URL만 남기고 공백·잘못된 문자열 정제"""
+    s = (url or "").strip()
+    return s if re.match(r'^https?://', s, re.IGNORECASE) else ""
+
+
 def sanitize_activity_item(item: ActivityItem) -> ActivityItem:
-    """ActivityItem의 모든 문자열 필드를 정제"""
+    """ActivityItem의 모든 문자열 및 URL 필드를 정제"""
     item.title = sanitize_text(item.title)
     item.description = sanitize_text(item.description)
     item.place_name = sanitize_text(item.place_name)
@@ -67,6 +79,9 @@ def sanitize_activity_item(item: ActivityItem) -> ActivityItem:
     item.cost_info = sanitize_text(item.cost_info)
     item.source_name = sanitize_text(item.source_name)
     item.region = sanitize_text(item.region)
+    item.url = _clean_http_url(item.url)
+    item.homepage_url = _clean_http_url(item.homepage_url)
+    item.apply_url = _clean_http_url(item.apply_url)
     return item
 
 
@@ -137,10 +152,67 @@ def load_activities() -> List[ActivityItem]:
         return []
 
 
-def save_activities(items: List[ActivityItem], succeeded_sources: Optional[Set[str]] = None) -> int:
+def _check_dead_url(url: str, timeout: int = 5) -> bool:
+    """명시적 404/410 응답인 경우에만 True(죽은 링크) 반환"""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, stream=True)
+        status = r.status_code
+        r.close()
+        return status in (404, 410)
+    except requests.exceptions.SSLError:
+        try:
+            r = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, stream=True, verify=False)
+            status = r.status_code
+            r.close()
+            return status in (404, 410)
+        except Exception:
+            return False
+    except Exception:
+        return False
+
+
+def _filter_dead_live_urls(items: List[ActivityItem], max_workers: int = 16) -> List[ActivityItem]:
+    """실시간 항목 중 HTTP 404/410이 확인된 죽은 URL 항목만 사전 제거"""
+    urls_to_check = sorted({it.url for it in items if not it.is_ongoing and it.url})
+    if not urls_to_check:
+        return items
+
+    dead_urls: Set[str] = set()
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        fut_map = {executor.submit(_check_dead_url, u): u for u in urls_to_check}
+        for fut in as_completed(fut_map):
+            u = fut_map[fut]
+            try:
+                if fut.result():
+                    dead_urls.add(u)
+            except Exception:
+                pass
+
+    if not dead_urls:
+        return items
+
+    kept = [it for it in items if it.is_ongoing or it.url not in dead_urls]
+    removed = len(items) - len(kept)
+    if removed > 0:
+        print(f"[*] 404/410 만료 링크 {removed}건을 저장 전 자동 제거했습니다.")
+    return kept
+
+
+def save_activities(
+    items: List[ActivityItem],
+    succeeded_sources: Optional[Set[str]] = None,
+    live_succeeded_sources: Optional[Set[str]] = None,
+    prune_dead_urls: bool = False,
+) -> int:
     """
     활동 목록을 data/, web/ 및 루트 경로에 KST 메타데이터와 함께 3중 자동 동기화 저장:
-    - [유령 데이터 차단] 이번 실행에서 성공한 채널은 최신 결과로 완전 교체(구 캐시 재병합 금지)
+    - [유령 데이터 차단] 이번 실행에서 성공한 채널(상시/실시간 구분)은 최신 결과로 완전 교체
     - [실패 채널 폴백] 이번 실행에서 실패/0건인 채널에 한해 최근 7일 이내 유효 캐시만 보존
     - [자동 정제] 마감/종료/과거 일정 및 마감 키워드 항목 100% 배제
     - [중복 제거] URL 및 행사명 유사도 기반 지능형 중복 제거
@@ -159,13 +231,17 @@ def save_activities(items: List[ActivityItem], succeeded_sources: Optional[Set[s
 
     if succeeded_sources is None:
         succeeded_sources = {it.source_key for it in cleaned_new_items}
+    if live_succeeded_sources is None:
+        live_succeeded_sources = set(succeeded_sources)
 
     combined_pool = list(cleaned_new_items)
 
     # 2. 이번 실행에서 실패한 채널에 한해 최근 7일 이내 유효 캐시만 제한적 폴백 보존
     existing_items = load_activities()
     for ex in existing_items:
-        if ex.source_key in succeeded_sources:
+        if ex.is_ongoing and ex.source_key in succeeded_sources:
+            continue
+        if (not ex.is_ongoing) and ex.source_key in live_succeeded_sources:
             continue
         if is_corrupted_item(ex) or is_expired_or_closed(ex, today_str):
             continue
@@ -184,6 +260,10 @@ def save_activities(items: List[ActivityItem], succeeded_sources: Optional[Set[s
     )
     if removed_cnt > 0:
         print(f"[*] 중복 제거 에이전트가 동일/유사 중복 카드 {removed_cnt}건을 성공적으로 정제했습니다.")
+
+    # 5. 크롤러 실행 시 404/410 죽은 링크 사전 정리
+    if prune_dead_urls:
+        merged_list = _filter_dead_live_urls(merged_list)
 
     # 5. 직렬화 및 KST 메타데이터 생성
     serialized_items = [item.to_dict() for item in merged_list]
